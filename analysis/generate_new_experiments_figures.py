@@ -150,11 +150,11 @@ def flag_recovery_across_architectures():
 # ── Figure 2: B200 dose-response (tax + VRAM-flatness) ──────────────────────
 def b200_dose_response():
     rows = load_jsonl("b200_dose_response.jsonl")
-    bare = mean_by(rows, "phase", "bare_idle")
+    bare = mean_by(rows, "phase", "bare_idle", agg=np.median)
     vram_phases = sorted({r["phase"] for r in rows if r["phase"].startswith("vram_")},
                          key=lambda p: int(p.split("_")[1].replace("gb", "")))
     gbs = [int(p.split("_")[1].replace("gb", "")) for p in vram_phases]
-    powers = [mean_by(rows, "phase", p) for p in vram_phases]
+    powers = [mean_by(rows, "phase", p, agg=np.median) for p in vram_phases]
 
     fig, ax = plt.subplots(figsize=(6.2, 4.6))
     c = GPU_COLORS["B200"]

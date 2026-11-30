@@ -2,19 +2,20 @@
 
 [![arXiv](https://img.shields.io/badge/arXiv-2605.23918-b31b1b.svg)](https://arxiv.org/abs/2605.23918)
 
-Companion repository for *"The Model Parking Tax: Quantifying the Hidden Energy Cost of Always-On GPU Model Deployment"* ([arXiv:2605.23918](https://arxiv.org/abs/2605.23918)).
+Companion repository for *"The Model Parking Tax: Configuration-Induced Idle Power in GPU LLM Inference Serving"* ([arXiv:2605.23918](https://arxiv.org/abs/2605.23918)).
 
 ## Overview
 
-This paper presents the first cross-architecture measurement of idle GPU power as a function of VRAM allocation. We combine 18 days of production telemetry (335,267 samples, 14 H100 GPUs) with controlled dose-response experiments on three GPU architectures: NVIDIA H100 (HBM3), A100 (HBM2e), and L40S (GDDR6).
+This paper presents the first cross-architecture measurement of idle GPU power as a function of VRAM allocation. We combine 18 days of production telemetry (335,267 samples, 14 H100 GPUs) with controlled dose-response experiments on four GPU architectures: NVIDIA H100 (HBM3), A100 (HBM2e), L40S (GDDR6), and B200 (Blackwell, HBM3e).
 
-**Key finding:** Idle GPU power is *piecewise constant* across all three architectures. The CUDA context forces a discrete DVFS transition (+26--66 W), while the marginal VRAM effect is bounded below measurement relevance (|beta| < 0.02 W/GB). NVIDIA's `CUDA_DISABLE_PERF_BOOST` flag eliminates the parking tax within measurement noise on both Hopper and Ampere. On a 4xH100 node, the tax multiplies linearly at ~52 W/GPU across TP, DP, and mixed configurations.
+**Key finding:** Idle GPU power is *piecewise constant* across all four architectures tested (H100/HBM3, A100/HBM2e, L40S/GDDR6, B200/HBM3e). The CUDA context forces a discrete DVFS transition (+26--67 W), while the marginal VRAM effect is bounded below measurement relevance (|beta| < 0.02 W/GB). NVIDIA's `CUDA_DISABLE_PERF_BOOST` flag recovers ~95--100% of the overhead on all four, with no measured latency or throughput penalty. On a 4xH100 node, the tax multiplies linearly at ~52 W/GPU across TP, DP, and mixed configurations.
 
 ## Repository Structure
 
 ```
 paper/
-  parking_tax.tex                       Paper source (HotCarbon 2026)
+  parking_tax.tex                       Paper source (arXiv v2)
+  parking_tax_eesp.tex                  IEEEtran two-column variant
   *.png                                 Generated figures
 
 experiments/                            Experiment runner scripts
@@ -24,6 +25,7 @@ experiments/                            Experiment runner scripts
   multi_gpu.py                          Multi-GPU TP/DP scaling (4xH100)
   latency_retest.py                     Focused latency retest protocol
   scheduler_simulation.py               Breakeven scheduler simulation
+  throughput_benchmark.py               Sustained-throughput test with/without the flag
   utils.py                              Shared helpers (nvidia-smi, vLLM lifecycle)
 
 analysis/                               Analysis and figure generation
@@ -32,6 +34,7 @@ analysis/                               Analysis and figure generation
   generate_paper_figures.py             Phase 2 dose-response figures
   generate_perf_boost_figures.py        Perf-boost power/latency figures
   generate_multi_gpu_figures.py         Multi-GPU scaling figures
+  generate_new_experiments_figures.py   Four-architecture flag, B200 and throughput figures
   sensitivity_analysis.py              Industry-scale sensitivity analysis
   supplementary_figures.py              Phase 1 supplementary figures
   results/                              Precomputed results (JSON, CSV)
@@ -42,13 +45,18 @@ data/
     h100_dose_response.jsonl            H100 dose-response (paper)
     a100_dose_response.jsonl            A100 dose-response (paper)
     l40s_dose_response.jsonl            L40S dose-response (paper)
+    l40s_dose_response_flag.jsonl       L40S dose-response with the flag
+    b200_dose_response.jsonl            B200 dose-response
+    b200_dose_response_flag.jsonl       B200 dose-response with the flag
     h100_model_validation.jsonl         Qwen2.5-7B idle power validation
+    l40s_model_validation.jsonl         Qwen2.5-7B idle power validation, L40S
     h100_cold_start_traces.jsonl        Cold-start power traces (1 Hz)
     perf_boost_h100_sxm.jsonl           Flag evaluation, H100 SXM
     perf_boost_a100_sxm4.jsonl          Flag evaluation, A100 SXM4
     latency_retest_h100_sxm.json        Latency retest, H100
     latency_retest_a100_sxm4.json       Latency retest, A100
     multi_gpu.jsonl                     4xH100 TP/DP scaling experiment
+    throughput_h100_sxm.json            H100 throughput, flag on/off
 
 scraper/                                Phase 1: production telemetry collection
   scrape.py                             DCGM metric collection daemon (Prometheus)
@@ -80,6 +88,7 @@ cp .env.example .env  # only needed for scraper
 uv run python analysis/generate_paper_figures.py
 uv run python analysis/generate_perf_boost_figures.py
 uv run python analysis/generate_multi_gpu_figures.py
+uv run python analysis/generate_new_experiments_figures.py
 
 # Phase 2 analysis (controlled experiments)
 uv run python analysis/phase2_controlled.py
@@ -102,6 +111,9 @@ uv run python experiments/perf_boost.py --gpu 0
 uv run python experiments/multi_gpu.py          # full (~6.5 hours)
 uv run python experiments/multi_gpu.py --quick  # quick (~3.5 hours)
 uv run python experiments/multi_gpu.py --smoke-test
+
+# Sustained throughput with/without the flag
+uv run python experiments/throughput_benchmark.py --gpu 0
 
 # Real model validation
 uv run python experiments/model_validation.py --gpu 0
@@ -128,7 +140,7 @@ If you use this work, please cite:
 
 ```bibtex
 @article{vadari2026parkingtax,
-  title={The Model Parking Tax: Quantifying the Hidden Energy Cost of Always-On GPU Model Deployment},
+  title={The Model Parking Tax: Configuration-Induced Idle Power in GPU LLM Inference Serving},
   author={Vadari, Sai Sathvik},
   journal={arXiv preprint arXiv:2605.23918},
   year={2026}

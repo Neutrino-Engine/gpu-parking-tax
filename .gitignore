@@ -20,3 +20,9 @@ venv/
 
 # Generated figures (paper figures are in paper/)
 figures/
+
+# Local agent context (contains reviewer feedback — not for publication)
+CLAUDE.md
+
+# Agent memory and local settings (private)
+.claude/
