@@ -15,7 +15,6 @@ This paper presents the first cross-architecture measurement of idle GPU power a
 ```
 paper/
   parking_tax.tex                       Paper source (arXiv v2)
-  parking_tax_eesp.tex                  IEEEtran two-column variant
   *.png                                 Generated figures
 
 experiments/                            Experiment runner scripts
