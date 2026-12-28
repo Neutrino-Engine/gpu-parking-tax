@@ -18,6 +18,7 @@ Also computes derived features:
 
 import argparse
 import logging
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -39,56 +40,48 @@ L40S_MAX_TEMP = 90  # °C
 L40S_TDP = 350  # W
 
 
-def load_raw_csvs(raw_dir: str, date_range: tuple[str, str] = None) -> pd.DataFrame:
-    """Load all raw CSV files, optionally filtered by date range."""
-    raw_path = Path(raw_dir)
-    csv_files = sorted(raw_path.glob("*.csv"))
-
+def list_raw_csvs(raw_dir: str, date_range: tuple[str, str] = None) -> list[Path]:
+    """Raw CSV files (one per day), optionally filtered by date range."""
+    csv_files = sorted(Path(raw_dir).glob("*.csv"))
     if date_range:
         start, end = date_range
         csv_files = [f for f in csv_files if start <= f.stem <= end]
+    return csv_files
 
-    if not csv_files:
-        log.warning(f"No CSV files found in {raw_dir}")
-        return pd.DataFrame()
 
-    log.info(f"Loading {len(csv_files)} CSV files from {raw_dir}")
-    dfs = []
-    for f in csv_files:
-        try:
-            df = pd.read_csv(f, parse_dates=["timestamp"])
-            dfs.append(df)
-            log.info(f"  {f.name}: {len(df)} rows")
-        except Exception as e:
-            log.error(f"  {f.name}: failed to load - {e}")
-
-    if not dfs:
-        return pd.DataFrame()
-
-    return pd.concat(dfs, ignore_index=True)
+def load_day(path: Path, hosts: dict[str, str] = None) -> pd.DataFrame:
+    """Load one daily CSV, keep the selected hosts, and pivot it to wide format."""
+    df = pd.read_csv(path, engine="pyarrow")
+    if hosts:
+        df = df[df["Hostname"].isin(list(hosts))].copy()
+        df["Hostname"] = df["Hostname"].map(hosts)
+    df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
+    wide = long_to_wide(df)
+    log.info(f"  {path.name}: {len(df)} raw rows -> {len(wide)} wide rows")
+    return wide
 
 
 def long_to_wide(df: pd.DataFrame) -> pd.DataFrame:
-    """Pivot from long format (one row per metric) to wide format (metrics as columns)."""
-    # Identify the index columns (everything except metric and value)
-    id_cols = ["timestamp", "UUID", "gpu", "device", "modelName", "Hostname",
-               "namespace", "pod", "container", "workload_type",
-               "DCGM_FI_DRIVER_VERSION", "DCGM_FI_DEV_VBIOS_VERSION",
-               "DCGM_FI_DEV_SERIAL", "pci_bus_id"]
+    """Pivot from long format (one row per metric) to wide format (metrics as columns).
 
-    # Keep only columns that exist in the dataframe
-    id_cols = [c for c in id_cols if c in df.columns]
+    Pivot only on (timestamp, UUID). The pod labels are blank whenever a GPU has no pod
+    or the exporter did not attach them, and pandas drops rows whose pivot index is NaN.
+    Putting them in the index silently discarded 44% of the Phase 1 idle samples.
+    """
+    keys = ["timestamp", "UUID"]
+    label_cols = [c for c in ["gpu", "device", "modelName", "Hostname",
+                              "namespace", "pod", "container", "workload_type",
+                              "DCGM_FI_DRIVER_VERSION", "DCGM_FI_DEV_VBIOS_VERSION",
+                              "DCGM_FI_DEV_SERIAL", "pci_bus_id"] if c in df.columns]
 
-    # Pivot
-    wide = df.pivot_table(
-        index=id_cols,
-        columns="metric",
-        values="value",
-        aggfunc="first",  # Should be unique after dedup, but just in case
-    ).reset_index()
-
-    # Flatten column names
+    wide = df.pivot_table(index=keys, columns="metric", values="value", aggfunc="first")
     wide.columns.name = None
+    labels = df[keys + label_cols].replace("", np.nan).groupby(keys).first()
+    wide = labels.join(wide, how="right").reset_index()
+
+    # Without a pod the classifier can only guess "other"; say what we actually know.
+    if {"pod", "workload_type"} <= set(wide.columns):
+        wide.loc[wide["pod"].isna(), "workload_type"] = "unlabeled"
 
     return wide
 
@@ -139,21 +132,22 @@ def add_derived_features(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def process(raw_dir: str, output_dir: str, date_range: tuple[str, str] = None):
+def process(raw_dir: str, output_dir: str, date_range: tuple[str, str] = None,
+            hosts: dict[str, str] = None):
     """Full preprocessing pipeline."""
-    df = load_raw_csvs(raw_dir, date_range)
-    if df.empty:
-        log.warning("No data to process")
+    csv_files = list_raw_csvs(raw_dir, date_range)
+    if not csv_files:
+        log.warning(f"No CSV files found in {raw_dir}")
         return
 
-    log.info(f"Total raw rows: {len(df)}")
-    log.info(f"Metrics: {df['metric'].nunique()}")
-    log.info(f"GPUs: {df['UUID'].nunique()}")
-    log.info(f"Time range: {df['timestamp'].min()} → {df['timestamp'].max()}")
-    log.info(f"Workload types: {df['workload_type'].value_counts().to_dict()}")
+    log.info(f"Loading {len(csv_files)} CSV files from {raw_dir}")
+    with ProcessPoolExecutor(max_workers=4) as pool:
+        days = list(pool.map(load_day, csv_files, [hosts] * len(csv_files)))
+    wide = pd.concat(days, ignore_index=True)
 
-    # Pivot to wide format
-    wide = long_to_wide(df)
+    log.info(f"GPUs: {wide['UUID'].nunique()}, hosts: {wide['Hostname'].nunique()}")
+    log.info(f"Time range: {wide['timestamp'].min()} → {wide['timestamp'].max()}")
+    log.info(f"Workload types: {wide['workload_type'].value_counts().to_dict()}")
     log.info(f"Wide format: {len(wide)} rows × {len(wide.columns)} columns")
 
     # Add derived features
@@ -280,7 +274,11 @@ def main():
     parser.add_argument("--output-dir", default="../data/processed", help="Output directory")
     parser.add_argument("--start", type=str, help="Start date (YYYY-MM-DD)")
     parser.add_argument("--end", type=str, help="End date (YYYY-MM-DD)")
+    parser.add_argument("--hosts", nargs="+", metavar="HOSTNAME=ALIAS",
+                        help="Keep only these hosts, renamed to an alias "
+                             "(Phase 1 uses two: ...=node-1 ...=node-2). Default: all hosts")
     args = parser.parse_args()
+    hosts = dict(h.split("=", 1) for h in args.hosts) if args.hosts else None
 
     raw_dir = args.raw_dir
     if not Path(raw_dir).is_absolute():
@@ -294,7 +292,7 @@ def main():
     if args.start and args.end:
         date_range = (args.start, args.end)
 
-    process(raw_dir, output_dir, date_range)
+    process(raw_dir, output_dir, date_range, hosts)
 
 
 if __name__ == "__main__":

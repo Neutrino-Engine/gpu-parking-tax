@@ -6,7 +6,7 @@ Companion repository for *"The Model Parking Tax: Configuration-Induced Idle Pow
 
 ## Overview
 
-This paper presents the first cross-architecture measurement of idle GPU power as a function of VRAM allocation. We combine 18 days of production telemetry (335,267 samples, 14 H100 GPUs) with controlled dose-response experiments on four GPU architectures: NVIDIA H100 (HBM3), A100 (HBM2e), L40S (GDDR6), and B200 (Blackwell, HBM3e).
+This paper presents the first cross-architecture measurement of idle GPU power as a function of VRAM allocation. We combine 17 days of production telemetry (599,276 idle samples, 16 H100 GPUs) with controlled dose-response experiments on four GPU architectures: NVIDIA H100 (HBM3), A100 (HBM2e), L40S (GDDR6), and B200 (Blackwell, HBM3e).
 
 **Key finding:** Idle GPU power is *piecewise constant* across all four architectures tested (H100/HBM3, A100/HBM2e, L40S/GDDR6, B200/HBM3e). The CUDA context forces a discrete DVFS transition (+26--67 W), while the marginal VRAM effect is bounded below measurement relevance (|beta| < 0.02 W/GB). NVIDIA's `CUDA_DISABLE_PERF_BOOST` flag recovers ~95--100% of the overhead on all four, with no measured latency or throughput penalty. On a 4xH100 node, the tax multiplies linearly at ~52 W/GPU across TP, DP, and mixed configurations.
 
@@ -39,7 +39,7 @@ analysis/                               Analysis and figure generation
   results/                              Precomputed results (JSON, CSV)
 
 data/
-  telemetry/                            Phase 1 raw CSVs (18 days, 14 H100s)
+  telemetry/                            Phase 1 raw CSVs (6-23 March 2026)
   raw/                                  Experiment data (JSONL)
     h100_dose_response.jsonl            H100 dose-response (paper)
     a100_dose_response.jsonl            A100 dose-response (paper)
@@ -126,12 +126,15 @@ uv run python experiments/scheduler_simulation.py
 ```bash
 # Edit .env with your Prometheus/DCGM endpoints
 uv run python scraper/scrape.py --daemon
-uv run python scraper/preprocess.py
+uv run python scraper/preprocess.py --hosts <hostname>=node-1 <hostname>=node-2
+uv run python scraper/test_preprocess.py
 ```
 
 ## Phase 1 Telemetry Data
 
-The raw Phase 1 telemetry (18 days, 335,267 idle samples from 14 H100 GPUs) totals ~6.8 GB of daily CSV files. The precomputed Phase 1 results in `analysis/results/phase1_results.json` contain all statistics reported in the paper. Contact the authors for raw telemetry access.
+The raw Phase 1 telemetry (17.4 days, 599,276 idle samples from 16 H100 GPUs) totals ~6.8 GB of daily CSV files. The precomputed Phase 1 results in `analysis/results/phase1_results.json` contain all statistics reported in the paper. Contact the authors for raw telemetry access.
+
+**Correction (December 2026):** v1 and v2 of the paper reported 335,267 idle samples from 14 GPUs and a pooled CUDA context effect of +70.9 W. `scraper/preprocess.py` was dropping every sample without a Kubernetes pod label. With all samples, the effect is 56.1 W and 50.7 W within the two nodes (+63.2 W pooled). The controlled experiments do not use this data and are unchanged.
 
 ## Citation
 

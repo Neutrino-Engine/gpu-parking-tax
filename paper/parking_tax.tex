@@ -15,6 +15,16 @@
 \usepackage{bookmark}
 \usepackage{hyperref}
 
+% Float placement: keep figures and tables inside the section that discusses them
+\usepackage{placeins}
+\setcounter{dbltopnumber}{2}
+\renewcommand{\dbltopfraction}{0.97}
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\bottomfraction}{0.7}
+\renewcommand{\textfraction}{0.07}
+\renewcommand{\floatpagefraction}{0.8}
+\renewcommand{\dblfloatpagefraction}{0.8}
+
 \sisetup{group-separator={,}, group-minimum-digits=4}
 \setlength{\emergencystretch}{1.5em}
 
@@ -34,7 +44,7 @@
 }
 
 \begin{abstract}
-LLM inference services keep models resident in GPU memory around the clock to avoid cold starts, and treat the resulting idle power as a fixed cost of readiness. Much of it is not fixed. Combining 18~days of production telemetry (\num{335267} idle samples, 14~H100 GPUs) with controlled experiments on four architectures (H100, A100, L40S, B200), we show that idle power depends not on the resident model but on whether a CUDA context exists: the context forces a DVFS transition that holds the SM clock at full speed at 0\% utilization, adding 26--67\,W per GPU, while allocated VRAM has no measurable effect ($|\beta| < 0.02$\,W/GB). A single driver flag, \perfboost, recovers roughly 95--100\% of this overhead, with no measured latency penalty on H100 and A100 and no throughput penalty in an H100 load test. The overhead scales with the number of contexts: on a 4$\times$H100 node it adds ${\sim}52$\,W per GPU under tensor, data and mixed parallelism. At data-center scale, a mid-range scenario puts the recoverable energy near \num{460}\,GWh per year (${\sim}180$\,kt CO$_2$).
+LLM inference services keep models resident in GPU memory around the clock to avoid cold starts, and treat the resulting idle power as a fixed cost of readiness. Much of it is not fixed. Combining 17~days of production telemetry (\num{599276} idle samples, 16~H100 GPUs) with controlled experiments on four architectures (H100, A100, L40S, B200), we show that idle power depends not on the resident model but on whether a CUDA context exists: the context forces a DVFS transition that holds the SM clock at full speed at 0\% utilization, adding 26--67\,W per GPU, while allocated VRAM has no measurable effect ($|\beta| < 0.02$\,W/GB). A single driver flag, \perfboost, recovers roughly 95--100\% of this overhead, with no measured steady-state latency penalty on H100 and A100 (the first request after idle takes 147--220\,ms longer) and no throughput penalty in an H100 load test. The overhead scales with the number of contexts: on a 4$\times$H100 node it adds ${\sim}52$\,W per GPU under tensor, data and mixed parallelism. At data-center scale, a mid-range scenario puts the recoverable energy near \num{460}\,GWh per year (${\sim}180$\,kt CO$_2$).
 \end{abstract}
 
 \keywords{GPU energy, idle power, VRAM, DVFS, model serving, sustainability}
@@ -52,8 +62,8 @@ The 2024 US Data Center Energy Usage Report estimates GPU idle power at $\sim$20
 This paper addresses that gap. We ask whether storing model weights in GPU VRAM incurs a measurable marginal idle energy cost, and whether the answer depends on GPU architecture. We answer with four complementary studies:
 
 \begin{enumerate}
-    \item \textbf{Production telemetry} (Phase~1): \num{335267} idle-state samples from 14~H100 GPUs across 2~nodes over 18~days, with VRAM allocations spanning 3\,MB to 77\,GB.
-    \item \textbf{Controlled experiments} (Phase~2): Within-subject dose-response studies on four GPU architectures---H100 (HBM3), A100 (HBM2e), L40S (GDDR6), and B200 (Blackwell, HBM3e)---systematically varying VRAM from 0 to 40--72\,GB, validated with real model weights.
+    \item \textbf{Production telemetry} (Phase~1): \num{599276} idle-state samples from 16~H100 GPUs across 2~nodes over 17.4~days, measuring what a CUDA context costs at idle on production servers.
+    \item \textbf{Controlled experiments} (Phase~2): Within-subject dose-response studies on four GPU architectures---H100 (HBM3), A100 (HBM2e), L40S (GDDR6), and B200 (Blackwell, HBM3e)---systematically varying VRAM from 0 to 32--72\,GB, validated with real model weights.
     \item \textbf{Vendor mitigation} (Phase~3): Evaluation of NVIDIA's \perfboost{} driver flag on H100 (Hopper) and A100 (Ampere), measuring idle power elimination, steady-state latency, and first-request DVFS ramp under both synthetic and vLLM workloads.
     \item \textbf{Multi-GPU scaling} (Phase~4): 9~conditions on a 4$\times$H100 SXM node testing TP=2, TP=4, DP=2, and TP=2$\times$DP=2 with and without \perfboost, measuring idle power, warm latency, DVFS decay, and cold-start ramp per parallelism strategy.
 \end{enumerate}
@@ -76,7 +86,7 @@ This holds across HBM3, HBM2e, GDDR6, and HBM3e in our experiments---consistent 
 
 \subsection{GPU Power Architecture and DVFS}
 
-NVIDIA datacenter GPUs support multiple power states via Dynamic Voltage and Frequency Scaling (DVFS). Without a CUDA context, streaming multiprocessor (SM) clocks drop to low-power idle (210--345\,MHz depending on architecture). Once a CUDA context is created---by any CUDA runtime call---the SM clock jumps to maximum boost and \emph{remains there} at 0\% utilization~\cite{patel-cal23}. This inverts the behavior one expects from a DVFS governor:
+NVIDIA datacenter GPUs support multiple power states via Dynamic Voltage and Frequency Scaling (DVFS). Without a CUDA context, streaming multiprocessor (SM) clocks drop to low-power idle (120--345\,MHz depending on architecture). Once a CUDA context is created---by any CUDA runtime call---the SM clock jumps to maximum boost and \emph{remains there} at 0\% utilization~\cite{patel-cal23}. This inverts the behavior one expects from a DVFS governor:
 \begin{equation}
     \text{Expected: } P \downarrow \text{ as } U \to 0 \qquad \text{Observed: } P = \text{const when } C = 1
     \label{eq:dvfs-anomaly}
@@ -115,13 +125,13 @@ No prior work has measured the marginal idle power cost per GB of VRAM with form
 
 \subsection{Phase~1: Production Telemetry}
 
-\paragraph{Infrastructure.} We instrumented 14 NVIDIA H100 80GB SXM5 GPUs across 2~nodes running Kubernetes. NVIDIA Data Center GPU Manager (DCGM) Exporter exposes metrics to Prometheus at 30-second intervals.
+\paragraph{Infrastructure.} We instrumented 16 NVIDIA H100 80GB SXM5 GPUs across 2~nodes (8 per node) running Kubernetes. NVIDIA Data Center GPU Manager (DCGM) Exporter exposes metrics to Prometheus at 30-second intervals.
 
-\paragraph{Dataset.} We collected \num{336226} observations over 18~days. Average GPU utilization was 0.11\%; filtering to 0\% utilization retained \num{335267} samples (99.7\%). VRAM allocations ranged from 3\,MB to 77\,GB across five workload categories.
+\paragraph{Dataset.} We collected \num{600232} observations over 17.4~days (6--23 March 2026). Average GPU utilization was 0.06\%; filtering to 0\% utilization retained \num{599276} samples (99.8\%). VRAM allocations ranged from 0 to 77\,GB. Coverage is complete on one node (\num{50088} samples per GPU) and about half on the other (\num{24941} per GPU).\footnote{Versions~1 and~2 reported \num{335267} samples from 14~GPUs and a pooled gap of 70.9\,W, because preprocessing dropped samples without a pod label. Phases~2--4 are unaffected.}
 
 \paragraph{Effective sample size.} With 30\,s sampling and thermal correlation of 3--5~min ($\tau \approx 6$--$10$ samples):
 \begin{equation}
-    N_{\text{eff}} \approx \frac{N_{\text{raw}}}{2\tau + 1} \approx \num{16000}\text{--}\num{26000}
+    N_{\text{eff}} \approx \frac{N_{\text{raw}}}{2\tau + 1} \approx \num{29000}\text{--}\num{46000}
     \label{eq:neff}
 \end{equation}
 
@@ -130,7 +140,7 @@ No prior work has measured the marginal idle power cost per GB of VRAM with form
 
 We conducted within-subject dose-response experiments on four GPUs (Table~\ref{tab:gpus}). Each experiment followed the same protocol: record bare-idle baseline (no CUDA context), create a persistent CUDA context, then sequentially allocate increasing VRAM using PyTorch tensors (\texttt{torch.empty}). For each level: allocate, stabilize 60\,s, record \texttt{nvidia-smi} every 30\,s for 20~min, release, cool down 30\,s. The three primary GPUs (H100, A100, L40S) used this full 20-minute protocol; the B200 used a shorter confirmation sweep (3-minute phases, $n=18$). All GPUs were otherwise idle.
 
-\begin{table}[tb]
+\begin{table}[!htb]
 \caption{Phase~2 GPU configurations. The first three GPUs used 30\,s sampling and 20-minute recording phases ($n=40$); the B200 used a shorter confirmation sweep (3-minute phases, $n=18$).}
 \label{tab:gpus}
 \small
@@ -182,16 +192,37 @@ Each condition follows the Phase~2 protocol: stabilize 60\,s, record \texttt{nvi
 
 The production telemetry reveals a bimodal distribution:
 \begin{itemize}
-    \item \textbf{Bare idle} (345\,MHz): 7~GPUs, mean 74.7\,W $\pm$ 7.9\,W.
-    \item \textbf{CUDA active} (1980\,MHz): 7~GPUs, mean 145.5\,W $\pm$ 11.2\,W.
+    \item \textbf{Bare idle} (345\,MHz): 9~GPUs, mean 78.7\,W $\pm$ 12.3\,W.
+    \item \textbf{CUDA active} (1980\,MHz): 7~GPUs, mean 141.9\,W $\pm$ 12.1\,W.
 \end{itemize}
-The CUDA context effect is $+70.9$\,W (Cohen's $d = 7.3$, $p < 10^{-300}$). Within CUDA-active GPUs, regression across 3.2--77.1\,GB yields slope $= 0.013$\,W/GB ($R^2 = 0.001$, $p = 0.95$)---no detectable VRAM effect. The slope falls well within the $\pm 0.1$\,W/GB equivalence bound applied in Phase~2, consistent with VRAM independence at production scale. Node-level variation ($\sim$23\,W) exceeds any plausible VRAM effect, motivating Phase~2.
+The nodes differ in baseline power by 23--29\,W, so we compare GPUs within each node. A CUDA context adds 56.1\,W on node~1 (73.0 to 129.1\,W; 6 and 2~GPUs) and 50.7\,W on node~2 (101.5 to 152.2\,W; 3 and 5~GPUs). A regression over the 16 per-GPU means with a node term gives $+53.1$\,W (95\% CI 49.9--56.3), in line with the 49.9\,W measured on an H100 under controlled conditions in Phase~2. The pooled difference, $+63.2$\,W, is larger because most CUDA-active GPUs are on the higher-power node. Node~1 also contains a natural before-and-after comparison: four otherwise empty GPUs held a CUDA context with 65--66\,GB allocated for about 5.8~hours at 0\% utilization, and each drew 48.6--52.9\,W more during that window than it did when empty. Production idle GPUs therefore pay the same context cost that the controlled experiments isolate. The seven CUDA-active GPUs each hold a nearly constant allocation, so the effect of VRAM is measured in Phase~2, where it is varied on a single device; across those seven, the node-adjusted slope is not distinguishable from zero (0.061\,W/GB, 95\% CI $-0.019$ to $0.142$).
 
 \subsection{Phase~2: Cross-Architecture Dose-Response}
 
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.76\textwidth]{cross_architecture_dose_response.png}
+    \caption{The model parking tax across four GPU architectures. Large markers (``bare''): bare-idle power with no CUDA context. Connected lines: CUDA-active phases with increasing VRAM. The discrete DVFS step dominates on every device, and all dose-response curves are flat across HBM3, HBM2e, GDDR6, and HBM3e (Blackwell). More model does not raise idle power.}
+    \label{fig:hero}
+\end{figure*}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.76\textwidth]{parking_tax_decomposition.png}
+    \caption{Parking tax decomposition. Gray: base idle power. Color: CUDA context overhead ($>$99\% of the tax on every architecture). The VRAM term is too small to render.}
+    \label{fig:decomp}
+\end{figure*}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.76\textwidth]{vram_regression_detail.png}
+    \caption{VRAM dose-response detail (CUDA-active phases only, zoomed to $\pm$2.5\,W). Each panel shows one GPU with regression line. H100 and L40S slopes are not significant; the A100 (negative) and B200 (positive) slopes are significant but are tiny temporal/thermal artifacts of the sequential sweep, not memory effects. All four are flat within $\pm$1\,W.}
+    \label{fig:regression}
+\end{figure*}
+
 DRAM physics predicts $\beta \approx 0$ (Equation~\ref{eq:mem-prediction}). This section tests that prediction and bounds its magnitude, so that the CUDA-context term is isolated as the sole determinant of idle power. Table~\ref{tab:cross} and Figure~\ref{fig:hero} present the controlled experiments across all four GPUs.
 
-\begin{table}[tb]
+\begin{table}[!htb]
 \caption{Cross-architecture parking tax. Power values are per-phase means (medians for B200; \S\ref{sec:measurement}). $\beta$ is the linear regression slope across CUDA-active phases. All GPUs at 0\% utilization.}
 \label{tab:cross}
 \scriptsize
@@ -224,7 +255,7 @@ $p_{\text{TOST}}$ ($|\beta| < 0.1$) & $10^{-9}$ & $<0.001$ & $<0.05$ & $<0.01$ \
 
 \paragraph{CUDA context overhead.} On all four GPUs, creating a CUDA context triggers a discrete DVFS transition: SM clocks jump from 120--345\,MHz to 1410--2520\,MHz (architecture-dependent). The associated power step ranges from $+26.3$\,W (A100) to $+67.2$\,W (L40S). This is the dominant component of the parking tax on every architecture.
 
-\paragraph{VRAM allocation: bounded below relevance.} Once a CUDA context is active, varying VRAM from 0 to 40--72\,GB changes power by less than 1\,W on \emph{every GPU tested}. The power range reflects measurement noise; the regression slope $\beta$ captures any systematic effect. Per-GPU 95\% confidence intervals for $\beta$:
+\paragraph{VRAM allocation: bounded below relevance.} Once a CUDA context is active, varying VRAM from 0 to 32--72\,GB changes power by less than 1\,W on \emph{every GPU tested}. The power range reflects measurement noise; the regression slope $\beta$ captures any systematic effect. Per-GPU 95\% confidence intervals for $\beta$:
 \begin{itemize}
     \item H100: $\beta = -0.002$\,W/GB, 95\% CI $[-0.005, +0.002]$, $p = 0.40$
     \item A100: $\beta = -0.001$\,W/GB, 95\% CI $[-0.002, -0.0005]$, $p = 0.002^\dagger$
@@ -246,41 +277,21 @@ with $\beta \approx 0$ on all four. The parking tax is a step function determine
 
 \paragraph{Cross-technology consistency.} The flat dose-response holds across HBM3, HBM2e, and GDDR6---three fundamentally different memory subsystems with different bandwidths (3.35\,TB/s, 2.0\,TB/s, 864\,GB/s), clock rates (2619, 1512, 9001\,MHz), and physical packaging. This is consistent with the memory physics prediction of Equation~\ref{eq:mem-prediction}: at idle, $\partial P_{\text{mem}} / \partial \text{occupancy} \approx 0$ regardless of DRAM technology.
 
-\begin{figure*}[t]
-    \centering
-    \includegraphics[width=0.86\textwidth]{cross_architecture_dose_response.png}
-    \caption{The model parking tax across four GPU architectures. Large markers (``bare''): bare-idle power with no CUDA context. Connected lines: CUDA-active phases with increasing VRAM. The discrete DVFS step dominates on every device, and all dose-response curves are flat across HBM3, HBM2e, GDDR6, and HBM3e (Blackwell). More model does not raise idle power.}
-    \label{fig:hero}
-\end{figure*}
-
-\begin{figure*}[t]
-    \centering
-    \includegraphics[width=0.86\textwidth]{parking_tax_decomposition.png}
-    \caption{Parking tax decomposition. Gray: base idle power. Color: CUDA context overhead ($>$99\% of the tax on every architecture). The VRAM term is too small to render.}
-    \label{fig:decomp}
-\end{figure*}
-
-\begin{figure*}[t]
-    \centering
-    \includegraphics[width=0.86\textwidth]{vram_regression_detail.png}
-    \caption{VRAM dose-response detail (CUDA-active phases only, zoomed to $\pm$2.5\,W). Each panel shows one GPU with regression line. H100 and L40S slopes are not significant; the A100 (negative) and B200 (positive) slopes are significant but are tiny temporal/thermal artifacts of the sequential sweep, not memory effects. All four are flat within $\pm$1\,W.}
-    \label{fig:regression}
-\end{figure*}
-
 \paragraph{Blackwell (HBM3e).} On the B200 (Blackwell, HBM3e) we ran the same dose-response over four VRAM levels (3-minute phases, $n=18$; Figure~\ref{fig:b200}). Creating a context raises idle power from 182\,W (120\,MHz) to 234\,W (1965\,MHz)---a 52\,W tax at 0\% utilization---and power stays flat within 1\,W across 0--32\,GB, matching the other three architectures. The boosting default is present on this current-generation part.
 
-\begin{figure}[t]
+\begin{figure}[!htb]
     \centering
     \includegraphics[width=\columnwidth]{b200_dose_response.png}
     \caption{Dose-response on an NVIDIA B200 (Blackwell, HBM3e); four VRAM levels, $n=18$ per phase. Creating a CUDA context adds a 52\,W tax (182$\to$234\,W) at 0\% utilization; power then stays flat within 1\,W across 0--32\,GB, matching the other three architectures.}
     \label{fig:b200}
 \end{figure}
 
+\FloatBarrier
 \subsection{Real Model Validation}
 
 The Phase~2 experiments use \texttt{torch.empty} tensors to isolate the VRAM effect from model-specific CUDA state. To confirm that real model weights---with their CUDA kernels, cuDNN handles, and weight tensors---do not change the result, we loaded a production Qwen2.5-7B model (fp16~\cite{qwen2}) and measured idle power (Table~\ref{tab:validation}).
 
-\begin{table}[tb]
+\begin{table}[!htb]
 \caption{Real-model validation on the H100. A real Qwen2.5-7B (fp16) idles within 0.03\,W of a 16\,GB \texttt{torch.empty} allocation holding the same CUDA context; the delta is within measurement noise.}
 \label{tab:validation}
 \small
@@ -294,7 +305,7 @@ The Phase~2 experiments use \texttt{torch.empty} tensors to isolate the VRAM eff
 \end{tabular}
 \end{table}
 
-On the H100, Qwen2.5-7B idles at 121.48\,W---within 0.03\,W of the \texttt{torch.empty} baseline ($n=30$, $\sigma = 0.11$\,W), and far below the 26--67\,W CUDA context overhead. A real 7B model loaded on the L40S idles at 105.85\,W, in line with the context-active idle level measured for that architecture in Phase~2; absolute idle power varies across GPU instances, tracking the $\sim$23\,W inter-node spread observed in Phase~1, while the within-instance VRAM invariance holds regardless. Whether a GPU holds a real 7B model or an equivalent block of empty memory, the idle cost is set by whether a context is resident, not by the model.
+On the H100, Qwen2.5-7B idles at 121.48\,W---within 0.03\,W of the \texttt{torch.empty} baseline ($n=30$, $\sigma = 0.11$\,W), and far below the 26--67\,W CUDA context overhead. A real 7B model loaded on the L40S idles at 105.85\,W, in line with the context-active idle level measured for that architecture in Phase~2; absolute idle power varies across GPU instances, as in the 23--29\,W inter-node spread observed in Phase~1, while the within-instance VRAM invariance holds regardless. Whether a GPU holds a real 7B model or an equivalent block of empty memory, the idle cost is set by whether a context is resident, not by the model.
 
 \paragraph{Cold-start power profile.} On the H100, we captured 1\,Hz power traces during Qwen2.5-7B loading (29.7\,s). The profile is bursty: 22\,s at bare idle ($\sim$70.8\,W, CPU-side deserialization), a 3\,s GPU burst peaking at 124.1\,W during weight transfer to VRAM, then settling to the CUDA-active idle ($\sim$121\,W). The peak loading power (124\,W) is far below TDP (700\,W), consistent with the I/O-bound nature of model loading. On the A100 and L40S, Qwen2.5-7B loaded in 11.5\,s and 10.8\,s respectively (both fp16, $\sim$14.8\,GB VRAM), corroborating that cold starts for small models complete in seconds across architectures. These measured profiles validate using $P_{\text{load}} \approx 100$--$300$\,W in our breakeven model (Equation~\ref{eq:breakeven}).
 
@@ -309,7 +320,7 @@ where $P_{\text{load}}$ is the mean power during model loading and $t_{\text{loa
 
 Table~\ref{tab:breakeven} shows breakeven intervals for the H100 ($P_{\text{park}} = 49.9$\,W). For standard PyTorch loading of a 70B model (45\,s, $\sim$300\,W), $T^* \approx$ \textbf{4.5~min}. On the A100 ($P_{\text{park}} = 26.3$\,W), $T^*$ is longer ($\sim$8.5~min) because the lower overhead takes longer to exceed the cold-start cost. On the L40S ($P_{\text{park}} = 67.2$\,W), $T^*$ is shorter ($\sim$3.4~min).
 
-\begin{table}[tb]
+\begin{table}[!htb]
 \caption{Cold-start energy breakeven on H100 ($P_{\text{park}} = 49.9$\,W). $^\dagger$Measured in this work; others estimated from published benchmarks.}
 \label{tab:breakeven}
 \small
@@ -332,10 +343,38 @@ Run:ai Streamer (8B) & 200 & 5 & 20\,s \\
 \subsection{Phase~3: Vendor Mitigation}
 \label{sec:perf-boost}
 
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.76\textwidth]{flag_recovery_across_architectures.png}
+    \caption{The \perfboost{} flag returns context-active idle power toward the bare-idle floor on all four architectures (H100, A100, L40S, B200). Recovery is roughly 95--100\% on all four; on the B200 the flag returns context-active idle to the 120\,MHz bare floor (234$\to$182\,W).}
+    \label{fig:flag-recovery}
+\end{figure*}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.76\textwidth]{throughput_flag_comparison.png}
+    \caption{H100 decode throughput and load SM clock, flag off vs.\ on (Qwen2.5-7B, 512 requests at concurrency~64, single run). Throughput is 9287\,tok/s (baseline) and 9355\,tok/s (flag); both hold the 1980\,MHz load clock. The flag does not cap active clocks.}
+    \label{fig:throughput}
+\end{figure*}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.76\textwidth]{perf_boost_power_comparison.png}
+    \caption{Effect of \perfboost{} on idle power. Hatched bars indicate the flag is enabled. On both H100 and A100, the flag reduces idle-with-context power to bare-idle levels---whether the CUDA context comes from \texttt{torch.empty} or a full vLLM serving stack with $\sim$72\,GB of model state.}
+    \label{fig:perf-boost-power}
+\end{figure*}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.76\textwidth]{perf_boost_latency.png}
+    \caption{Inference latency with and without \perfboost. Box plots show $n=50$ warm (steady-state) requests; triangles mark the first request after 60\,s idle. Warm distributions are identical on both GPUs. The cold first request (red triangle) shows the DVFS ramp penalty: $+$147\,ms on H100, $+$220\,ms on A100---gone by request~2.}
+    \label{fig:perf-boost-latency}
+\end{figure*}
+
 NVIDIA's \perfboost{} environment variable (added in the 580 driver series; tested at $\geq$580.105.08, November 2025) is the most direct vendor-provided mechanism targeting the boost-on-context behavior. Using the experimental protocol described in \S\ref{sec:perf-boost-setup}, we evaluate its effectiveness on H100 (Hopper) and A100 (Ampere).
 
-\begin{table}[tb]
-\caption{Effect of \perfboost{} on idle-with-context power. H100/A100: mean $\pm$ std ($n=40$, 20-min phases; drivers 580.126.09 and 580.126.16). L40S and B200: shorter idle-only protocol (per-phase medians).}
+\begin{table}[!htb]
+\caption{Effect of \perfboost{} on idle-with-context power. H100/A100: mean $\pm$ std ($n=40$, 20-min phases; drivers 580.126.09 and 580.126.16). L40S and B200: shorter idle-only protocol (per-phase medians). $^\ddagger$Median; two transient boost samples raise the mean to 75.9 $\pm$ 11.7\,W.}
 \label{tab:perf-boost}
 \small
 \setlength{\tabcolsep}{3.5pt}
@@ -345,7 +384,7 @@ NVIDIA's \perfboost{} environment variable (added in the 580 driver series; test
 \midrule
 \multirow{3}{*}{\shortstack[l]{H100 SXM\\(Hopper)}} & Bare idle & 73.3 $\pm$ 0.1 & 345 & P0 & --- \\
  & Baseline & 128.1 $\pm$ 0.4 & 1980 & P0 & +54.8 \\
- & Flag on & 73.2 $\pm$ 0.1 & 345 & P0 & $-$54.9 \\
+ & Flag on & 73.2$^\ddagger$ & 345 & P0 & $-$54.9 \\
 \midrule
 \multirow{3}{*}{\shortstack[l]{A100 SXM4\\(Ampere)}} & Bare idle & 64.0 $\pm$ 0.3 & 210 & --- & --- \\
  & Baseline & 75.1 $\pm$ 0.5 & 1155 & --- & +11.1 \\
@@ -362,7 +401,7 @@ NVIDIA's \perfboost{} environment variable (added in the 580 driver series; test
 \end{tabular}
 \end{table}
 
-\begin{table}[tb]
+\begin{table}[!htb]
 \caption{vLLM idle power with \perfboost. Qwen2.5-7B (fp16) served via vLLM, idle between requests ($n=40$, 20-min phases).}
 \label{tab:vllm-idle}
 \small
@@ -379,7 +418,7 @@ NVIDIA's \perfboost{} environment variable (added in the 580 driver series; test
 \end{tabular}
 \end{table}
 
-\begin{table}[tb]
+\begin{table}[!htb]
 \caption{Steady-state vLLM inference latency with and without \perfboost. Qwen2.5-7B (fp16), $n=50$ warm requests per condition (after 3 warmup requests and 60\,s idle soak), 128-token prompt / 128-token completion.}
 \label{tab:latency}
 \small
@@ -397,7 +436,7 @@ NVIDIA's \perfboost{} environment variable (added in the 580 driver series; test
 \end{tabular}
 \end{table}
 
-\begin{table}[tb]
+\begin{table}[!htb]
 \caption{First-request DVFS ramp after 60\,s idle soak. With the flag, SM clocks are at bare-idle frequency; the first inference request triggers a clock ramp. By request~2, latency returns to steady state.}
 \label{tab:cold-ramp}
 \small
@@ -419,14 +458,7 @@ NVIDIA's \perfboost{} environment variable (added in the 580 driver series; test
 
 \paragraph{A100 results.} On the A100 SXM4 (driver 580.126.16, $n=40$, 20-min phases), the flag produces the same structural result. Without the flag, a CUDA context boosts the SM clock from 210\,MHz to 1155\,MHz, adding 11.1\,W over bare idle. With the flag set, the SM clock remains at 210\,MHz and idle power drops from 75.1\,W (baseline) to 64.5\,W---within 0.5\,W of bare idle (64.0\,W). The 10.6\,W reduction recovers 96\% of the DVFS overhead (10.6 of 11.1\,W; the 0.5\,W residual is within measurement noise). This A100 SXM4 variant boosts to a lower idle clock (1155\,MHz) than the PCIe variant tested in Phase~2 (1410\,MHz, 26.3\,W overhead), but the flag eliminates the overhead on both form factors, confirming the mitigation is not variant-specific.
 
-\paragraph{The mitigation holds across four architectures.} Beyond the H100 and A100 (Table~\ref{tab:perf-boost}), we measured the flag's idle-power effect on the L40S and B200 with an idle-only protocol (Figure~\ref{fig:flag-recovery}). On the L40S---the highest-tax device---context-active idle falls from 102\,W (2520\,MHz) to 36.8\,W (210\,MHz), the bare-idle floor: essentially the full tax recovered. On the Blackwell B200 the flag returns idle power to the same floor: with the flag set, median context-active idle falls from 234\,W to 182\,W (the bare-idle floor), and the SM clock dropped to 120\,MHz in 71 of 72 context-active samples, with one transient boost during the 4\,GB phase. Across all four architectures the flag recovers roughly 95--100\% of the context overhead.
-
-\begin{figure*}[t]
-    \centering
-    \includegraphics[width=0.86\textwidth]{flag_recovery_across_architectures.png}
-    \caption{The \perfboost{} flag returns context-active idle power toward the bare-idle floor on all four architectures (H100, A100, L40S, B200). Recovery is roughly 95--100\% on all four; on the B200 the flag returns context-active idle to the 120\,MHz bare floor (234$\to$182\,W).}
-    \label{fig:flag-recovery}
-\end{figure*}
+\paragraph{The mitigation holds across four architectures.} Beyond the H100 and A100 (Table~\ref{tab:perf-boost}), we measured the flag's idle-power effect on the L40S and B200 with an idle-only protocol (Figure~\ref{fig:flag-recovery}). On the L40S---the highest-tax device---context-active idle falls from 102.7\,W (2520\,MHz) to 36.7\,W (210\,MHz), recovering 98\% of the tax. On the Blackwell B200 the flag returns idle power to the same floor: with the flag set, median context-active idle falls from 234\,W to 182\,W (the bare-idle floor), and the SM clock dropped to 120\,MHz in 71 of 72 context-active samples, with one transient boost during the 4\,GB phase. Across all four architectures the flag recovers roughly 95--100\% of the context overhead.
 
 \paragraph{vLLM idle power.} To validate through a real serving stack, we measured vLLM~\cite{vllm} idle power serving Qwen2.5-7B (fp16) on both architectures (Table~\ref{tab:vllm-idle}, Figure~\ref{fig:perf-boost-power}). On H100, vLLM baseline idles at 128.6\,W; with the flag, it drops to 73.1\,W ($-$55.5\,W). On A100, vLLM baseline idles at 73.9\,W; with the flag, 64.3\,W ($-$9.6\,W). VRAM usage is unchanged ($\sim$72\,GB on both). The flag's effect is identical whether the CUDA context comes from \texttt{torch.empty} or a full serving framework.
 
@@ -440,33 +472,13 @@ This reframes the breakeven model (\S4.4): instead of choosing between keep-warm
 
 \paragraph{Throughput under load.} To check that the flag does not cap active clocks, we ran a high-concurrency decode benchmark on the H100 (Qwen2.5-7B, 512 requests at concurrency~64; Figure~\ref{fig:throughput}). In a single run, aggregate decode throughput was 9287\,tok/s at baseline and 9355\,tok/s with the flag (a 0.7\% difference); repeated trials would be needed to characterize run-to-run variance. In both conditions the GPU held the same 1980\,MHz load SM clock---its full boost frequency---so the flag does not cap active clocks. It suppresses only the idle boost.
 
-\begin{figure*}[t]
-    \centering
-    \includegraphics[width=0.86\textwidth]{throughput_flag_comparison.png}
-    \caption{H100 decode throughput and load SM clock, flag off vs.\ on (Qwen2.5-7B, 512 requests at concurrency~64, single run). Throughput is 9287\,tok/s (baseline) and 9355\,tok/s (flag); both hold the 1980\,MHz load clock. The flag does not cap active clocks.}
-    \label{fig:throughput}
-\end{figure*}
-
-\begin{figure*}[t]
-    \centering
-    \includegraphics[width=0.86\textwidth]{perf_boost_power_comparison.png}
-    \caption{Effect of \perfboost{} on idle power. Hatched bars indicate the flag is enabled. On both H100 and A100, the flag reduces idle-with-context power to bare-idle levels---whether the CUDA context comes from \texttt{torch.empty} or a full vLLM serving stack with $\sim$72\,GB of model state.}
-    \label{fig:perf-boost-power}
-\end{figure*}
-
-\begin{figure*}[t]
-    \centering
-    \includegraphics[width=0.86\textwidth]{perf_boost_latency.png}
-    \caption{Inference latency with and without \perfboost. Box plots show $n=50$ warm (steady-state) requests; triangles mark the first request after 60\,s idle. Warm distributions are identical on both GPUs. The cold first request (red triangle) shows the DVFS ramp penalty: $+$147\,ms on H100, $+$220\,ms on A100---gone by request~2.}
-    \label{fig:perf-boost-latency}
-\end{figure*}
-
+\FloatBarrier
 \subsection{Phase~4: Multi-GPU Scaling}
 \label{sec:multi-gpu}
 
 We extend the single-GPU findings to multi-GPU deployments, testing whether the parking tax compounds under tensor parallelism, data parallelism, and mixed configurations. We run a within-subject experiment on a single 4$\times$H100 80GB SXM node connected via NVLink (driver 580.126.09), testing 9~conditions (Table~\ref{tab:multi-gpu-conditions}) with Qwen2.5-7B (fp16) served by vLLM, following the same measurement protocol as Phase~2.
 
-\begin{table}[tb]
+\begin{table}[!htb]
 \caption{Multi-GPU experimental conditions. All conditions use 4$\times$H100~SXM with NVLink. Flag refers to \perfboost\texttt{=1}.}
 \label{tab:multi-gpu-conditions}
 \small
@@ -496,7 +508,7 @@ TP=2$\times$DP=2 flag on & Mixed & 4 & On \\
 \end{equation}
 where the ${\sim}52$\,W coefficient is specific to H100~SXM; on other architectures, substitute 26.3\,W (A100) or 67.2\,W (L40S) per Table~\ref{tab:cross}.
 
-\begin{table}[tb]
+\begin{table}[!htb]
 \caption{Multi-GPU parking tax summary (4$\times$H100~SXM, Qwen2.5-7B fp16, driver 580.126.09). Per-GPU idle power is the mean across all GPUs in each condition ($n=40$ per GPU, 20-min phases). Tax is relative to bare idle (71.7\,W/GPU). Warm latency: $n=50$ back-to-back requests, 128-token prompt/completion. Cold req\,1: first request after 60\,s idle soak (32-token completion). Penalty: cold req\,1 $-$ recovery mean.}
 \label{tab:multi-gpu-summary}
 \small
@@ -522,9 +534,16 @@ TP2$\times$DP2 flag & 72.3 & $+$0.6 & 353.1 & 272.4 & $+$144.9 \\
 \end{tabular}
 \end{table}
 
+\begin{figure}[!htb]
+    \centering
+    \includegraphics[width=\columnwidth]{multi_gpu_parking_tax.png}
+    \caption{Per-GPU idle power across parallelism strategies on a 4$\times$H100~SXM node. Baseline (blue): ${\sim}$125\,W/GPU ($+$53\,W parking tax). Flag on (green, hatched): ${\sim}$72\,W/GPU (bare idle). The tax is consistent (${\sim}$52\,W/GPU) across TP, DP, and mixed configurations---the communication pattern does not matter.}
+    \label{fig:multi-gpu-bars}
+\end{figure}
+
 \paragraph{Flag eliminates the tax under NCCL.} Every flag-on condition in Table~\ref{tab:multi-gpu-summary} drops per-GPU idle power to within 0.6\,W of bare idle (71.7\,W). The CUDA driver respects the flag per-GPU regardless of active NCCL communication groups, NVLink topology, or the number of CUDA contexts on the node. Table~\ref{tab:multi-gpu-per-gpu} shows the per-GPU power breakdown; GPU-to-GPU variance within each condition is small ($<$10\,W baseline, $<$4\,W flag on), confirming the result is not driven by outlier GPUs.
 
-\begin{table}[tb]
+\begin{table}[!htb]
 \caption{Per-GPU idle power detail (4$\times$H100~SXM, $n=40$ per GPU). Baseline conditions show the characteristic GPU-to-GPU spread; flag-on conditions collapse all GPUs to bare idle. Entries marked --- indicate GPUs not used in that condition.}
 \label{tab:multi-gpu-per-gpu}
 \small
@@ -544,34 +563,28 @@ TP2$\times$DP2 flag & 74.3 & 70.6 & 72.9 & 71.6 \\
 \end{tabular}
 \end{table}
 
-\paragraph{Warm latency unaffected.} Steady-state inference latency with the flag enabled is within noise of baseline across all configurations: TP=2 increases by 3.7\% (340$\to$353\,ms), TP=4 by 5.4\% (238$\to$251\,ms), and DP=2 decreases slightly (531$\to$521\,ms). Warm latency is similar to baseline in this retest (one run per condition), and these differences do not indicate a systematic penalty from the flag during active inference.
-
-\paragraph{Cold-start penalty does not compound with $N$.} The first-request DVFS ramp penalty with the flag enabled is $+$145--176\,ms across all multi-GPU configurations (Table~\ref{tab:multi-gpu-summary}), matching the single-GPU penalty of ${\sim}$150\,ms (\S\ref{sec:perf-boost}, Figure~\ref{fig:cold-start-penalty}). Under tensor parallelism, the first CUDA kernel launch triggers NCCL collective operations that act as implicit barriers, causing all GPUs to begin their DVFS ramp simultaneously. Since all $N$ GPUs ramp in parallel, the user-facing latency is bounded by the slowest single GPU's ramp time, not $N$ sequential ramps. Under data parallelism, each replica ramps independently on its first request---there is no cross-replica synchronization cost. In both cases, the penalty is constant with GPU count.
-
-\paragraph{DVFS decay curve.} Without the flag, SM clocks remain locked at 1980\,MHz for the entire 5-minute recording window after the last request---the DVFS governor never self-corrects (Figure~\ref{fig:decay-curve}, top). With the flag enabled, clocks drop from 1980$\to$345\,MHz within 2\,s of the last request, and power transitions from the CUDA-active idle plateau (${\sim}$125\,W) to bare idle (${\sim}$72\,W) in $<$4\,s (Figure~\ref{fig:decay-curve}, bottom). The flag is set once at process start and requires no runtime toggling---the DVFS governor handles idle-to-active transitions automatically when CUDA kernels are launched.
-
-\begin{figure}[t]
-    \centering
-    \includegraphics[width=\columnwidth]{multi_gpu_decay_curve.png}
-    \caption{DVFS decay after last inference request (TP=2, GPU~0). Top: SM clock frequency. Bottom: GPU power. The trace begins at active-inference power (${\sim}$400\,W under load). Without the flag, clocks remain locked at 1980\,MHz for 5~full minutes and power settles at the CUDA-active idle plateau (${\sim}$125\,W)---the parking tax persists indefinitely. With the flag, clocks drop to bare idle (345\,MHz) within 2\,s, and power transitions from active (${\sim}$400\,W) through the CUDA-active plateau (${\sim}$125\,W) to bare idle (${\sim}$72\,W) in $<$4\,s.}
-    \label{fig:decay-curve}
-\end{figure}
-
-\begin{figure}[t]
-    \centering
-    \includegraphics[width=\columnwidth]{multi_gpu_parking_tax.png}
-    \caption{Per-GPU idle power across parallelism strategies on a 4$\times$H100~SXM node. Baseline (blue): ${\sim}$125\,W/GPU ($+$53\,W parking tax). Flag on (green, hatched): ${\sim}$72\,W/GPU (bare idle). The tax is consistent (${\sim}$52\,W/GPU) across TP, DP, and mixed configurations---the communication pattern does not matter.}
-    \label{fig:multi-gpu-bars}
-\end{figure}
-
-\begin{figure}[t]
+\begin{figure}[!htb]
     \centering
     \includegraphics[width=\columnwidth]{multi_gpu_cold_start_penalty.png}
     \caption{First-request DVFS ramp penalty with the flag enabled across multi-GPU configurations. All penalties fall within the range of the single-GPU baseline ($+$150\,ms). The penalty does not compound with GPU count: 4-GPU configurations (TP=4, TP2$\times$DP2) show penalties comparable to 2-GPU configurations (TP=2, DP=2).}
     \label{fig:cold-start-penalty}
 \end{figure}
 
+\begin{figure}[!htb]
+    \centering
+    \includegraphics[width=\columnwidth]{multi_gpu_decay_curve.png}
+    \caption{DVFS decay after last inference request (TP=2, GPU~0). Top: SM clock frequency. Bottom: GPU power. The trace begins at active-inference power (${\sim}$400\,W under load). Without the flag, clocks remain locked at 1980\,MHz for 5~full minutes and power settles at the CUDA-active idle plateau (${\sim}$125\,W)---the parking tax persists indefinitely. With the flag, clocks drop to bare idle (345\,MHz) within 2\,s, and power transitions from active (${\sim}$400\,W) through the CUDA-active plateau (${\sim}$125\,W) to bare idle (${\sim}$72\,W) in $<$4\,s.}
+    \label{fig:decay-curve}
+\end{figure}
+
+\paragraph{Warm latency unaffected.} Steady-state inference latency with the flag enabled is within noise of baseline across all configurations: TP=2 increases by 3.7\% (340$\to$353\,ms), TP=4 by 5.4\% (238$\to$251\,ms), and DP=2 decreases slightly (531$\to$521\,ms). Warm latency is similar to baseline in this retest (one run per condition), and these differences do not indicate a systematic penalty from the flag during active inference.
+
+\paragraph{Cold-start penalty does not compound with $N$.} The first-request DVFS ramp penalty with the flag enabled is $+$145--176\,ms across all multi-GPU configurations (Table~\ref{tab:multi-gpu-summary}), matching the single-GPU penalty of ${\sim}$150\,ms (\S\ref{sec:perf-boost}, Figure~\ref{fig:cold-start-penalty}). Under tensor parallelism, the first CUDA kernel launch triggers NCCL collective operations that act as implicit barriers, causing all GPUs to begin their DVFS ramp simultaneously. Since all $N$ GPUs ramp in parallel, the user-facing latency is bounded by the slowest single GPU's ramp time, not $N$ sequential ramps. Under data parallelism, each replica ramps independently on its first request---there is no cross-replica synchronization cost. In both cases, the penalty is constant with GPU count.
+
+\paragraph{DVFS decay curve.} Without the flag, SM clocks remain locked at 1980\,MHz for the entire 5-minute recording window after the last request---the DVFS governor never self-corrects (Figure~\ref{fig:decay-curve}, top). With the flag enabled, clocks drop from 1980$\to$345\,MHz within 2\,s of the last request, and power transitions from the CUDA-active idle plateau (${\sim}$125\,W) to bare idle (${\sim}$72\,W) in $<$4\,s (Figure~\ref{fig:decay-curve}, bottom). The flag is set once at process start and requires no runtime toggling---the DVFS governor handles idle-to-active transitions automatically when CUDA kernels are launched.
+
 % ===========================================================================
+\FloatBarrier
 \section{Industry-Scale Impact}
 % ===========================================================================
 
@@ -584,7 +597,7 @@ NVIDIA shipped $\sim$3.76M datacenter GPUs in 2023~\cite{nvidia-shipments}. Taki
 
 \paragraph{Sensitivity analysis.} We vary each parameter across its plausible range (Table~\ref{tab:sensitivity}) to bound the estimate. The dominant uncertainty is fleet size and utilization rate, not the parking tax itself (which we measure directly).
 
-\begin{table}[tb]
+\begin{table}[!htb]
 \caption{Sensitivity of industry impact to key assumptions.}
 \label{tab:sensitivity}
 \small
@@ -593,7 +606,7 @@ NVIDIA shipped $\sim$3.76M datacenter GPUs in 2023~\cite{nvidia-shipments}. Taki
 \textbf{Parameter} & \textbf{Low} & \textbf{Base} & \textbf{High} \\
 \midrule
 Fleet size & 2.0M & 3.76M & 6.0M \\
-Utilization $\rho$ & 50\% & 65\% & 80\% \\
+Utilization $\rho$ & 80\% & 65\% & 50\% \\
 $\bar{P}_{\text{park}}$ (W) & 26.3 (A100) & 40 & 67.2 (L40S) \\
 \midrule
 $E_{\text{park}}$ (GWh/yr) & 92 & 462 & 1{,}766 \\
@@ -614,15 +627,15 @@ To demonstrate the practical utility of the breakeven model, we implement a proo
 
 \begin{enumerate}
     \item \textbf{Always-On}: Model stays loaded (industry default).
-    \item \textbf{Fixed time-to-live (TTL)}: Evict after a fixed idle timeout (5, 15, or 30 minutes).
+    \item \textbf{Fixed time-to-live (TTL)}: Evict after a fixed idle timeout (1 to 60 minutes; Table~\ref{tab:scheduler} shows 5).
     \item \textbf{Breakeven}: Evict after $T^* = P_{\text{load}} \cdot t_{\text{load}} / P_{\text{park}}$ seconds of idle time.
 \end{enumerate}
 
 We evaluate on three synthetic traffic patterns: steady Poisson (5\,req/hr), bursty (alternating 2 and 60\,req/hr), and diurnal (sinusoidal, peak 30\,req/hr). On H100 with standard PyTorch loading, $T^* = 271$\,s (4.5~min).
 
-\paragraph{Results.} The breakeven policy saves 8.2--23.0\% energy versus always-on across traffic patterns (Table~\ref{tab:scheduler}). On bursty traffic---the most realistic pattern for production LLM serving---the breakeven policy saves 23.0\% with only 48 cold starts over 24 hours (4.5\,s average added latency per request). The breakeven policy matches or outperforms all fixed TTLs because $T^*$ is derived from measured hardware parameters rather than guessed.
+\paragraph{Results.} The breakeven policy saves 8.2--23.0\% energy versus always-on across traffic patterns (Table~\ref{tab:scheduler}). On bursty traffic---the most realistic pattern for production LLM serving---the breakeven policy saves 23.0\% with only 48 cold starts over 24 hours (4.5\,s average added latency per request). The breakeven policy is a fixed TTL whose timeout comes from measured hardware parameters rather than tuning. It is competitive but not always best: a 5~min TTL is slightly better on diurnal traffic (8.6\% vs.\ 8.2\%), and at 5\,req/hr, below the ${\sim}13$\,req/hr crossover, a more aggressive 1~min TTL saves 23.6\% at the cost of 119 cold starts.
 
-\begin{table}[tb]
+\begin{table}[!htb]
 \caption{Scheduler simulation results (H100, 24h, standard PyTorch loader). Energy savings vs.\ always-on baseline (2{,}921\,Wh).}
 \label{tab:scheduler}
 \small
@@ -632,7 +645,7 @@ We evaluate on three synthetic traffic patterns: steady Poisson (5\,req/hr), bur
 \midrule
 \multicolumn{4}{l}{\emph{Low traffic (5 req/hr, Poisson)}} \\
 Always-On & 2{,}921 & --- & 1 \\
-TTL 5\,min & 2{,}407 & 17.6\% & 78 \\
+TTL 5\,min & 2{,}413 & 17.4\% & 78 \\
 Breakeven ($T^*$=4.5\,min) & 2{,}392 & 18.1\% & 81 \\
 \midrule
 \multicolumn{4}{l}{\emph{Bursty traffic (2/60 req/hr)}} \\
@@ -654,7 +667,7 @@ Breakeven ($T^*$=4.5\,min) & 2{,}682 & 8.2\% & 100 \\
 \section{Discussion}
 % ===========================================================================
 
-\paragraph{Cross-architecture consistency.} The parking tax is a step function of CUDA context on H100 (Hopper), A100 (Ampere), and L40S (Ada Lovelace), and on Blackwell (B200)---four microarchitectures with different memory technologies, process nodes, and TDP budgets. The magnitude varies (26--67\,W), but the structure is identical: $\partial P / \partial C \gg \partial P / \partial V$. With $n = 1$ device per architecture in Phase~2 (with an $n=18$ protocol on the B200), we cannot claim universal invariance, but the consistency---combined with the physics argument of Equation~\ref{eq:mem-prediction}---points to a design-space constraint rather than a device-specific artifact. Phase~1 bounds inter-device variation directly: regression across all 14~H100 GPUs yields slopes indistinguishable from zero on every device, even as intercepts vary by $\sim$23\,W from silicon binning and cooling. This pattern is consistent with $\beta \approx 0$ being device-invariant rather than an artifact of any particular GPU.
+\paragraph{Cross-architecture consistency.} The parking tax is a step function of CUDA context on H100 (Hopper), A100 (Ampere), and L40S (Ada Lovelace), and on Blackwell (B200)---four microarchitectures with different memory technologies, process nodes, and TDP budgets. The magnitude varies (26--67\,W), but the structure is identical: $\partial P / \partial C \gg \partial P / \partial V$. With $n = 1$ device per architecture in Phase~2 (with an $n=18$ protocol on the B200), we cannot claim universal invariance, but the consistency---combined with the physics argument of Equation~\ref{eq:mem-prediction}---points to a design-space constraint rather than a device-specific artifact. Phase~1 shows that the context cost itself is not an artifact of one device: it is 56.1\,W and 50.7\,W on two production H100 nodes whose baseline power differs by 23--29\,W, against 49.9\,W on the controlled H100.
 
 \paragraph{Relationship to execution-idle.} Lei et al.~\cite{lei-idle} find that execution-idle accounts for 19.7\% of in-execution time and 10.7\% of energy across 756~GPUs. Execution-idle is a superset of the zero-activity state we measure---it includes I/O stalls, synchronization barriers, and data loading pauses. Our parking tax is the dominant sub-component when GPU activity is strictly zero. On the L40S, our CUDA context overhead (67.2\,W) accounts for the bulk of the gap between their deep-idle ($\sim$35\,W) and execution-idle ($\sim$110\,W) power levels. Their finding that serving workloads spend 61\% of in-execution time idle, combined with our result that idle power is model-size-independent, points to small always-on deployments as the largest per-GPU energy waste.
 
@@ -673,9 +686,9 @@ The decision rule follows. Let $g$ be the fraction of requests that arrive after
 
 \paragraph{Prescription: flag at process start.}
 \label{sec:prescription}
-Based on our measurements, setting \perfboost\texttt{=1} in the process environment before launching the inference server appears to be the cheapest available mitigation. The flag modifies the DVFS governor at CUDA context creation. No runtime toggling is needed:
+Based on our measurements, setting \perfboost\texttt{=1} in the process environment before launching the inference server appears to be the cheapest available mitigation. The driver reads the flag once per process, when CUDA initializes, so it must be in the environment before the process starts. No runtime toggling is needed:
 \begin{enumerate}
-    \item \textbf{While serving}: full boost frequency, no latency penalty at any percentile (Table~\ref{tab:multi-gpu-summary}). CUDA graphs work correctly.
+    \item \textbf{While serving}: full boost frequency, no steady-state latency penalty at any percentile (Table~\ref{tab:latency}). CUDA graphs work correctly.
     \item \textbf{While idle}: clocks drop to bare idle (${\sim}72$\,W/GPU on H100) within 2\,s of the last kernel.
     \item \textbf{On next request}: one-time ${\sim}150$\,ms ramp, constant regardless of GPU count or parallelism strategy. Gone by request~2; a warmup probe eliminates it entirely.
 \end{enumerate}
@@ -685,23 +698,23 @@ Savings scale linearly with $N$ (Equation~\ref{eq:linear-scaling}): 4-GPU node s
 Our experiments cover TP and DP on a single NVLink node. Two extrapolations follow. Under pipeline parallelism (PP), stages communicate via point-to-point send/recv rather than all-reduce; the mechanism we identify is per-CUDA-context and independent of communication pattern (\S\ref{sec:multi-gpu}), so the per-GPU tax should be unchanged, though we have not measured it directly. For multi-node deployments, the DVFS governor on each GPU responds to local SM activity, not the interconnect fabric, so InfiniBand or RoCE should not change the per-GPU result. Under this hypothesis, a 64-GPU deployment across 8 nodes would waste $64 \times 52 \approx 3{,}328$\,W idle and recover the same via the flag. Both extrapolations are testable; we leave direct validation as future work.
 
 \paragraph{Adoption barriers.}
-The flag has been available since November 2025 but has not seen adoption. We cannot answer why empirically, but the structure of the inference-serving market suggests an explanation: the engineers configuring inference engines are typically not the engineers paying the power bill. Cloud GPU tenants pay flat hourly rates with no direct visibility into idle power; the cost falls on infrastructure operators---cloud providers running managed endpoints, inference companies operating GPU fleets, enterprises with on-premise clusters. If this principal-agent gap is real, native support for the flag in inference-serving frameworks (vLLM~\cite{vllm}, SGLang, TensorRT-LLM) could reduce this friction and let the operators with the incentive to act do so at fleet scale.
+The flag has been available since November 2025, but we are not aware of wide adoption. We contributed documentation for it to SGLang, which was merged in December 2026.\footnote{\url{https://github.com/sgl-project/sglang/pull/55057}} We cannot say why adoption is slow, but the structure of the inference-serving market suggests an explanation: the engineers configuring inference engines are typically not the engineers paying the power bill. Cloud GPU tenants pay flat hourly rates with no direct visibility into idle power; the cost falls on infrastructure operators---cloud providers running managed endpoints, inference companies operating GPU fleets, enterprises with on-premise clusters. If this principal-agent gap is real, native support for the flag in inference-serving frameworks (vLLM~\cite{vllm}, SGLang, TensorRT-LLM) could reduce this friction and let the operators with the incentive to act do so at fleet scale.
 
 \paragraph{Design directions.} (1)~\textbf{CUDA context power management}: The \perfboost{} flag returns idle-with-context power to the bare-idle floor, recovering roughly 95--100\% of the overhead across all four architectures (H100, A100, L40S, and B200) (\S\ref{sec:perf-boost}, \S\ref{sec:multi-gpu}). No steady-state latency penalty is measured on the H100 and A100, and no throughput penalty in an H100 load test. The parking tax is a software policy artifact, not a hardware constraint. Orchestrators (Kubernetes device plugins, vLLM launcher scripts) could set the flag by default. (2)~\textbf{Context pooling}: MPS~\cite{nvidia-mps} to share CUDA contexts and amortize overhead; MIG~\cite{nvidia-mig} to isolate tenants while sharing the DVFS cost. (3)~\textbf{Size-aware scheduling}: Preferentially cold-start small models (fast reload, same parking cost). (4)~\textbf{Breakeven-aware eviction}: A $T^*$-based policy saves 8--23\% energy (\S\ref{sec:scheduler}) using only hardware parameters we measure. The breakeven policy slightly underperforms fixed TTLs on gradual traffic ramps (diurnal pattern, Table~\ref{tab:scheduler}) because threshold-based eviction oscillates near the crossover rate; adaptive smoothing or hysteresis could address this.
 
-\paragraph{Limitations.} We test one device per architecture in Phase~2 under a controlled within-subject design that isolates VRAM allocation as the sole manipulated variable, eliminating between-device confounders (silicon binning, cooling, power supply). Phase~1 complements this with \num{335267} samples across 14~H100 devices, bounding inter-device slope variation to below measurement sensitivity. The three primary architectures (H100, A100, L40S) use $n=40$ per phase (20-minute recording windows), while the Blackwell B200 uses a shorter $n=18$ sweep (3-minute phases). The primary Phase~2 experiments use \texttt{torch.empty} tensors; we validate with a real Qwen2.5-7B model, which on the H100 idles within 0.03\,W of an equal-context empty allocation, with the L40S real-model idle corroborating the context-active level (\S4.3, Table~\ref{tab:validation}). Cold-start power traces are captured on the H100; load times are measured on all three. Larger models may exhibit different loading profiles, though the VRAM-independence result is tested up to 72\,GB with controlled allocations. While \texttt{nvidia-smi} samples power intermittently~\cite{burtscher-power}, the low within-phase variance ($<$1.5\,W) on all devices confirms that idle power is stable enough for unbiased mean estimation. We do not evaluate MIG~\cite{nvidia-mig}, MPS~\cite{nvidia-mps}, or power capping (\texttt{nvidia-smi -pl}) configurations; these may alter the DVFS behavior we observe. Our \perfboost{} latency and throughput evaluation covers the H100 and A100 (with cross-variant validation on PCIe vs.\ SXM4, \S\ref{sec:perf-boost}); on the L40S and B200 we measured only idle-power recovery (the B200 with an $n=18$ protocol). Behavior under multi-tenant workloads may differ. Steady-state latency measurements ($n=50$) on the H100 and A100 show no penalty at any percentile, and a single-run H100 throughput test shows none under load, though repeated trials would be needed to characterize variance. A focused retest with a 60\,s idle soak confirms a one-time first-request DVFS ramp ($+$147--220\,ms) on both architectures, gone by request~2; whether this ramp varies with idle duration or model size is untested. Our multi-GPU experiments (\S\ref{sec:multi-gpu}) test tensor and data parallelism on a single 4$\times$H100~SXM node with NVLink; whether the linear scaling holds under pipeline parallelism, on 8-GPU nodes, across NVSwitch fabrics, in multi-node deployments over InfiniBand/RoCE, or on non-Hopper architectures under multi-GPU configurations is untested. We measure Qwen2.5-7B (7B parameters); larger models requiring more GPUs may exhibit different NCCL initialization or cold-start behavior. The flag-at-start prescription assumes the flag can be set per-process without side effects on co-located workloads; interaction with job schedulers, container runtimes, or MIG partitions is unexplored. Because \perfboost{} is an environment variable read at CUDA context creation, it cannot be toggled on a running process---deployments requiring mid-process behavior changes would need to restart the inference server or recreate the CUDA context. The scheduler evaluation uses synthetic traces; validation on production LLM serving logs---such as the cluster-scale telemetry collected by Lei et al.~\cite{lei-idle}---is a natural next step.
+\paragraph{Limitations.} We test one device per architecture in Phase~2 under a controlled within-subject design that isolates VRAM allocation as the sole manipulated variable, eliminating between-device confounders (silicon binning, cooling, power supply). Phase~1 complements this with \num{599276} samples across 16~H100 devices, which reproduce the context cost on production hardware; it is observational and does not vary VRAM within a device. The three primary architectures (H100, A100, L40S) use $n=40$ per phase (20-minute recording windows), while the Blackwell B200 uses a shorter $n=18$ sweep (3-minute phases). The primary Phase~2 experiments use \texttt{torch.empty} tensors; we validate with a real Qwen2.5-7B model, which on the H100 idles within 0.03\,W of an equal-context empty allocation, with the L40S real-model idle corroborating the context-active level (\S4.3, Table~\ref{tab:validation}). Cold-start power traces are captured on the H100; load times are measured on all three. Larger models may exhibit different loading profiles, though the VRAM-independence result is tested up to 72\,GB with controlled allocations. While \texttt{nvidia-smi} samples power intermittently~\cite{burtscher-power}, the low within-phase variance ($<$1.5\,W) on all devices confirms that idle power is stable enough for unbiased mean estimation. We do not evaluate MIG~\cite{nvidia-mig}, MPS~\cite{nvidia-mps}, or power capping (\texttt{nvidia-smi -pl}) configurations; these may alter the DVFS behavior we observe. Our \perfboost{} latency and throughput evaluation covers the H100 and A100 (with cross-variant validation on PCIe vs.\ SXM4, \S\ref{sec:perf-boost}); on the L40S and B200 we measured only idle-power recovery (the B200 with an $n=18$ protocol). Behavior under multi-tenant workloads may differ. Steady-state latency measurements ($n=50$) on the H100 and A100 show no penalty at any percentile, and a single-run H100 throughput test shows none under load, though repeated trials would be needed to characterize variance. A focused retest with a 60\,s idle soak confirms a one-time first-request DVFS ramp ($+$147--220\,ms) on both architectures, gone by request~2; whether this ramp varies with idle duration or model size is untested. Our multi-GPU experiments (\S\ref{sec:multi-gpu}) test tensor and data parallelism on a single 4$\times$H100~SXM node with NVLink; whether the linear scaling holds under pipeline parallelism, on 8-GPU nodes, across NVSwitch fabrics, in multi-node deployments over InfiniBand/RoCE, or on non-Hopper architectures under multi-GPU configurations is untested. We measure Qwen2.5-7B (7B parameters); larger models requiring more GPUs may exhibit different NCCL initialization or cold-start behavior. The flag-at-start prescription assumes the flag can be set per-process without side effects on co-located workloads; interaction with job schedulers, container runtimes, or MIG partitions is unexplored. Because the driver reads \perfboost{} when CUDA initializes, it cannot be toggled on a running process; deployments that need to change it must restart the inference server. The scheduler evaluation uses synthetic traces; validation on production LLM serving logs---such as the cluster-scale telemetry collected by Lei et al.~\cite{lei-idle}---is a natural next step.
 
 % ===========================================================================
 \section{Conclusion}
 % ===========================================================================
 
-The model parking tax (26--67\,W per GPU, depending on architecture) is a fixed cost of the CUDA context, not a variable cost of model size. Across four architectures spanning HBM3, HBM2e, GDDR6, and HBM3e (Blackwell), in production and in controlled experiment, all four VRAM slopes are below 0.02\,W/GB, bounded well below the 0.1\,W/GB relevance threshold by two one-sided tests. NVIDIA's \perfboost{} flag returns idle-with-context power to the bare-idle floor, recovering roughly 95--100\% of the overhead, with no steady-state latency penalty measured on the H100 and A100; the only cost is a transient ${\sim}150$\,ms ramp on the first request after idle, gone by the second request. The tax scales linearly with GPU count across all parallelism strategies tested, and the cold-start penalty does not compound with $N$---NCCL barriers synchronize all GPUs to ramp in parallel. With the flag set at process start, clocks drop to bare idle within 2\,s of the last request automatically, requiring no runtime intervention. At industry scale, a mid-range scenario places the recoverable overhead near \num{460}\,GWh/year (${\sim}180$\,kT CO$_2$), within a wider 92--\num{1766}\,GWh/year range that reflects fleet and duty-cycle uncertainty.
+The model parking tax (26--67\,W per GPU, depending on architecture) is a fixed cost of the CUDA context, not a variable cost of model size. Across four architectures spanning HBM3, HBM2e, GDDR6, and HBM3e (Blackwell), all four VRAM slopes measured in controlled experiments are below 0.02\,W/GB, bounded well below the 0.1\,W/GB relevance threshold by two one-sided tests. NVIDIA's \perfboost{} flag returns idle-with-context power to the bare-idle floor, recovering roughly 95--100\% of the overhead, with no steady-state latency penalty measured on the H100 and A100; the only cost is a transient 147--220\,ms ramp on the first request after idle, gone by the second request. The tax scales linearly with GPU count across all parallelism strategies tested, and the cold-start penalty does not compound with $N$---NCCL barriers synchronize all GPUs to ramp in parallel. With the flag set at process start, clocks drop to bare idle within 2\,s of the last request automatically, requiring no runtime intervention. At industry scale, a mid-range scenario places the recoverable overhead near \num{460}\,GWh/year (${\sim}180$\,kT CO$_2$), within a wider 92--\num{1766}\,GWh/year range that reflects fleet and duty-cycle uncertainty.
 
 Setting the flag at process start lets the DVFS governor handle idle-active transitions automatically. The audience for this prescription is infrastructure operators who bear the energy cost, not application developers who pay flat hourly rates. Native integration into inference-serving frameworks would help close this gap. Whether the prescription holds at scale, under multi-tenant workloads, and across architectures we did not test remains the open question.
 
 \paragraph{Future work.} The breakeven model (Equation~\ref{eq:breakeven}) assumes known arrival rates. Replacing the static threshold with a predictive controller trained on production traces---enabled by the architecture-independent structure of $P_{\text{park}}$---is a direct next step. Validation on cluster-scale telemetry such as Lei et al.'s~\cite{lei-idle} would ground these estimates in real demand uncertainty.
 
-\paragraph{Reproducibility.} All data, analysis scripts, and experiment code are available at \href{https://github.com/8bitai/gpu-parking-tax}{https://github.com/8bitai/gpu-parking-tax}.
+\paragraph{Reproducibility.} The experiment data, analysis scripts, and experiment code are available at \href{https://github.com/8bitai/gpu-parking-tax}{https://github.com/8bitai/gpu-parking-tax}. The repository includes per-GPU summaries of the production telemetry; the raw telemetry is available on request.
 
 \begin{acks}
 Generative AI tools (Anthropic's Claude, used through Claude Code) assisted with editing the prose, writing the figure-generation and analysis scripts in the companion repository, and auditing numerical consistency between the text, tables, and figures. The experimental design, all measurements, the statistical analysis, and the interpretation of the results are the author's, who takes full responsibility for the content.

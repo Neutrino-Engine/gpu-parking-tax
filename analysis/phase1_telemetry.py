@@ -156,6 +156,21 @@ def print_deployment_map(profiles_df):
 # ============================================================================
 # ANALYSIS 2: POWER STATE COMPARISON (bare idle vs CUDA active)
 # ============================================================================
+def node_adjusted(gpus, x, unit):
+    """OLS of per-GPU mean power on x plus one intercept per node; returns the x term."""
+    X = np.column_stack([x, pd.get_dummies(gpus["hostname"]).astype(float)])
+    y = gpus["power_mean"].to_numpy()
+    coef = np.linalg.lstsq(X, y, rcond=None)[0]
+    dof = len(y) - X.shape[1]
+    resid = y - X @ coef
+    se = np.sqrt(resid @ resid / dof * np.linalg.inv(X.T @ X)[0, 0])
+    half = stats.t.ppf(0.975, dof) * se
+    print(f"    Node-adjusted effect: {coef[0]:.4f} {unit} "
+          f"[95% CI: {coef[0] - half:.4f} – {coef[0] + half:.4f}], n={len(y)} GPUs")
+    return {"estimate": coef[0], "ci_low": coef[0] - half, "ci_high": coef[0] + half,
+            "n_gpus": len(y)}
+
+
 def analyze_power_states(idle, profiles_df):
     """Compare power between bare-idle and CUDA-active-idle GPUs."""
     print("\n" + "=" * 70)
@@ -221,6 +236,40 @@ def analyze_power_states(idle, profiles_df):
             "n_bare": len(bare_vals),
             "n_cuda": len(cuda_vals),
         }
+
+    # Nodes differ in baseline power and in their mix of idle and CUDA-active GPUs, so the
+    # pooled gap above also contains a node difference. Compare within each node instead.
+    print("\n  Power gap within each node (mean of per-GPU means):")
+    results["within_node"] = {}
+    for host, p in profiles_df.groupby("hostname"):
+        b = p[p.power_state == "bare_idle"]["power_mean"]
+        c = p[p.power_state == "cuda_active"]["power_mean"]
+        if b.empty or c.empty:
+            continue
+        results["within_node"][host] = {
+            "bare_mean": b.mean(), "cuda_mean": c.mean(), "diff_mean": c.mean() - b.mean(),
+            "n_gpus_bare": len(b), "n_gpus_cuda": len(c),
+        }
+        print(f"    {host}: bare={b.mean():.2f}W ({len(b)} GPUs), "
+              f"CUDA={c.mean():.2f}W ({len(c)} GPUs), diff={c.mean() - b.mean():+.2f}W")
+
+    # Same-GPU comparison: mostly-empty GPUs that briefly held an idle CUDA context.
+    print("\n  Same-GPU gap (loaded and idle vs empty, >= 1 h of loaded samples):")
+    results["same_gpu"] = []
+    for _, p in profiles_df[profiles_df.power_state == "bare_idle"].iterrows():
+        g = idle[idle.UUID == p.UUID]
+        on = g[(g[SM_CLOCK_COL] > 1000) & (g[FB_USED_COL] > 1000)][POWER_COL]
+        off = g[(g[SM_CLOCK_COL] < 1000) & (g[FB_USED_COL] < 100)][POWER_COL]
+        if len(on) < 120:
+            continue
+        results["same_gpu"].append({
+            "hostname": p.hostname, "gpu_slot": p.gpu_slot, "loaded_mean": on.mean(),
+            "empty_mean": off.mean(), "diff_mean": on.mean() - off.mean(), "n_loaded": len(on)})
+        print(f"    {p.hostname} GPU{p.gpu_slot}: {off.mean():.2f}W -> {on.mean():.2f}W "
+              f"({on.mean() - off.mean():+.2f}W, n={len(on)})")
+
+    results["node_adjusted"] = node_adjusted(
+        profiles_df, (profiles_df.power_state == "cuda_active").astype(float), "W")
 
     return results
 
@@ -348,6 +397,9 @@ def analyze_vram_effect(idle, profiles_df):
         "spearman_rho": rho,
     }
 
+    cuda_gpus = profiles_df[profiles_df.power_state == "cuda_active"]
+    results["regression_node_adjusted"] = node_adjusted(cuda_gpus, cuda_gpus["vram_gb"], "W/GB")
+
     return results, summary_df
 
 
@@ -421,10 +473,9 @@ def economic_model(power_state_results, vram_results, profiles_df):
     print("ANALYSIS 5: ECONOMIC & ENVIRONMENTAL MODEL")
     print("=" * 70)
 
-    cuda_overhead_w = power_state_results[POWER_COL]["diff_mean"]
-    cuda_overhead_ci = (
-        power_state_results[POWER_COL]["ci_low"],
-        power_state_results[POWER_COL]["ci_high"],
+    # Average of the within-node gaps; the pooled gap is confounded by node.
+    cuda_overhead_w = np.mean(
+        [n["diff_mean"] for n in power_state_results["within_node"].values()]
     )
 
     # Get slope from regression if available
@@ -451,8 +502,7 @@ def economic_model(power_state_results, vram_results, profiles_df):
 
     hours_per_year = 8760
 
-    print(f"\n  CUDA Context Overhead: {cuda_overhead_w:.2f}W "
-          f"[95% CI: {cuda_overhead_ci[0]:.2f} – {cuda_overhead_ci[1]:.2f}W]")
+    print(f"\n  CUDA Context Overhead (within-node): {cuda_overhead_w:.2f}W")
     print(f"  Marginal VRAM cost: {marginal_w_per_gb:.4f} W/GB")
 
     # --- Per-GPU annual parking tax ---
@@ -471,12 +521,12 @@ def economic_model(power_state_results, vram_results, profiles_df):
         cost = total_kwh * rate
         print(f"    {label:25s}: {total_kwh:.1f} kWh/yr → ${cost:.2f}/yr per GPU")
 
-    # --- Fleet-level (your 14 GPUs) ---
+    # --- Fleet-level (the Phase 1 GPUs) ---
     n_cuda_active = len(profiles_df[profiles_df.power_state == "cuda_active"])
     n_bare = len(profiles_df[profiles_df.power_state == "bare_idle"])
     fleet_overhead_w = cuda_overhead_w * n_cuda_active
     fleet_kwh = fleet_overhead_w * hours_per_year / 1000
-    print(f"\n  --- Your Fleet (14 GPUs: {n_cuda_active} CUDA-active, {n_bare} bare-idle) ---")
+    print(f"\n  --- Phase 1 Fleet ({len(profiles_df)} GPUs: {n_cuda_active} CUDA-active, {n_bare} bare-idle) ---")
     for label, rate in rates.items():
         cost = fleet_kwh * rate
         print(f"    {label:25s}: {fleet_kwh:.1f} kWh/yr → ${cost:.2f}/yr")
@@ -583,7 +633,7 @@ def main():
     all_results = {
         "power_state_comparison": {
             k: {kk: float(vv) if isinstance(vv, (np.floating, float)) else vv
-                for kk, vv in v.items()}
+                for kk, vv in v.items()} if isinstance(v, dict) else v
             for k, v in power_state_results.items()
         },
         "vram_effect": {
@@ -599,7 +649,10 @@ def main():
         json.dump(all_results, f, indent=2, default=str)
     print(f"\n\nResults saved to {output_file}")
 
-    # Save GPU summary table
+    # Save GPU summary table (hardware UUIDs replaced by stable anonymous ids)
+    anon = {u: f"GPU-anon-{i:04d}" for i, u in enumerate(profiles_df["UUID"], 1)}
+    gpu_summary["UUID"] = gpu_summary["UUID"].map({u[:16]: a for u, a in anon.items()})
+    profiles_df = profiles_df.assign(UUID=profiles_df["UUID"].map(anon))
     gpu_summary.to_csv(OUTPUT_DIR / "gpu_summary.csv", index=False)
     profiles_df.to_csv(OUTPUT_DIR / "gpu_profiles.csv", index=False)
     print(f"GPU summary saved to {OUTPUT_DIR / 'gpu_summary.csv'}")
