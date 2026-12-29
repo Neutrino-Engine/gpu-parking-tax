@@ -3,19 +3,26 @@
 Proof-of-Concept Parking Tax Scheduler.
 
 Simulates keep-warm/evict decisions using the breakeven model T* from
-the paper. Compares three policies against synthetic and real-world
-request traces:
+the paper. Compares three policies against synthetic request
+traces:
 
-  1. Always-On:  Models stay loaded forever (baseline — industry default)
+  1. Always-On:  Models stay loaded forever (baseline — common practice)
   2. Fixed-TTL:  Evict after a fixed idle timeout (e.g., 5 min, 15 min)
-  3. Breakeven:  Evict when expected idle time > T* (our model)
+  3. Breakeven:  Fixed TTL whose timeout is T* (our model)
 
-Generates energy savings figures for the paper.
+Energy accounting: the GPU is in exactly one state at a time (bare, loading,
+or context resident) and the states sum to the simulated duration. Every
+policy starts with the model loaded. Loading replaces bare-idle time, requests
+that arrive during a load wait for it, overlapping requests are served
+concurrently, and the idle timer starts at the last completion. Time spent
+serving is charged at context-idle power for every policy, so the comparison
+isolates idle power.
+
+Bare-idle and context power are measured. Load power and load time are assumed.
 
 Usage:
-    python experiments/parking_scheduler.py
-    python experiments/parking_scheduler.py --trace data/traces/azure_llm.csv
-    python experiments/parking_scheduler.py --output-dir figures
+    python experiments/scheduler_simulation.py
+    python experiments/scheduler_simulation.py --output-dir figures --results-dir analysis/results
 """
 
 import argparse
@@ -47,34 +54,34 @@ plt.rcParams.update({
 
 
 # ============================================================================
-# GPU CONFIGURATIONS (from our measurements)
+# GPU CONFIGURATIONS (idle power measured; load power and time assumed)
 # ============================================================================
 GPU_CONFIGS = {
     "H100": {
         "P_base": 71.8,        # bare idle (W)
         "P_park": 49.9,        # CUDA context overhead (W)
         "P_idle": 121.7,       # P_base + P_park
-        "P_load": 300,         # estimated loading power (W)
-        "t_load_pytorch": 45,  # standard PyTorch load time for 70B (s)
-        "t_load_fast": 8,      # ServerlessLLM load time (s)
+        "P_load": 300,         # assumed loading power (W)
+        "t_load_pytorch": 45,  # assumed large-model load time (s)
+        "t_load_fast": 10.3,   # ServerlessLLM, LLaMA-2-70B (published)
         "tdp": 700,
     },
     "A100": {
         "P_base": 53.7,
         "P_park": 26.3,
         "P_idle": 80.0,
-        "P_load": 250,
+        "P_load": 300,
         "t_load_pytorch": 45,
-        "t_load_fast": 8,
+        "t_load_fast": 10.3,   # ServerlessLLM, LLaMA-2-70B (published)
         "tdp": 300,
     },
     "L40S": {
         "P_base": 35.6,
-        "P_park": 66.4,
-        "P_idle": 102.0,
-        "P_load": 280,
+        "P_park": 67.2,
+        "P_idle": 102.7,
+        "P_load": 300,
         "t_load_pytorch": 45,
-        "t_load_fast": 8,
+        "t_load_fast": 10.3,   # ServerlessLLM, LLaMA-2-70B (published)
         "tdp": 350,
     },
 }
@@ -209,98 +216,127 @@ def generate_diurnal_trace(
 # ============================================================================
 @dataclass
 class SchedulerMetrics:
-    """Track energy and latency for a scheduling policy."""
+    """Track energy, time and latency for a scheduling policy."""
     total_energy_wh: float = 0.0
-    total_cold_starts: int = 0
+    total_cold_starts: int = 0          # reloads after an eviction
     total_requests: int = 0
-    total_idle_time_s: float = 0.0
-    total_warm_time_s: float = 0.0
+    bare_s: float = 0.0
+    loading_s: float = 0.0
+    resident_s: float = 0.0             # context held, idle or serving
     total_cold_start_latency_s: float = 0.0
+    delayed_requests: int = 0
     cold_start_energy_wh: float = 0.0
     idle_energy_wh: float = 0.0
 
 
-def simulate_always_on(trace, gpu_config, duration_s):
-    """Always-on policy: model stays loaded for entire duration."""
-    metrics = SchedulerMetrics()
-    metrics.total_requests = len(trace)
-    metrics.total_warm_time_s = duration_s
+def simulate_fixed_ttl(trace, gpu_config, duration_s, ttl_s, t_load=None):
+    """Fixed TTL: evict the model once it has been idle for ttl_s."""
+    t_load = gpu_config["t_load_pytorch"] if t_load is None else t_load
+    m = SchedulerMetrics(total_requests=len(trace))
 
-    # Energy = P_idle * total_time (model always loaded)
-    metrics.idle_energy_wh = gpu_config["P_idle"] * duration_s / 3600
-    metrics.total_energy_wh = metrics.idle_energy_wh
-    metrics.total_cold_starts = 1  # initial load only
+    ready = 0.0        # when the current residency starts (loaded at time 0)
+    last_done = 0.0    # latest completion so far
 
-    return metrics
-
-
-def simulate_fixed_ttl(trace, gpu_config, duration_s, ttl_s):
-    """Fixed TTL: evict model after ttl_s of idle time."""
-    metrics = SchedulerMetrics()
-    metrics.total_requests = len(trace)
-
-    is_loaded = False
-    last_activity = 0
-    t = 0
+    def close_residency(until):
+        m.resident_s += max(0.0, min(until, duration_s) - min(ready, duration_s))
 
     for req in trace:
         t = req["timestamp"]
+        if t > last_done + ttl_s:
+            # Evicted: stay bare until this request, then load
+            evicted = last_done + ttl_s
+            close_residency(evicted)
+            m.bare_s += t - evicted
+            m.loading_s += min(t + t_load, duration_s) - t
+            m.total_cold_starts += 1
+            ready = last_done = t + t_load
+        wait = max(0.0, ready - t)      # also covers arrivals during a load
+        m.total_cold_start_latency_s += wait
+        m.delayed_requests += wait > 0
+        last_done = max(last_done, t + wait + req["duration_s"])
 
-        # Check if model was evicted due to TTL
-        if is_loaded and (t - last_activity) > ttl_s:
-            # Model was evicted at last_activity + ttl_s
-            evict_time = last_activity + ttl_s
-            idle_duration = ttl_s
-            metrics.idle_energy_wh += gpu_config["P_idle"] * idle_duration / 3600
-            # After eviction, GPU at bare idle
-            bare_duration = t - evict_time
-            metrics.idle_energy_wh += gpu_config["P_base"] * bare_duration / 3600
-            is_loaded = False
+    close_residency(last_done + ttl_s)
+    m.bare_s += max(0.0, duration_s - (last_done + ttl_s))
 
-        if not is_loaded:
-            # Cold start
-            metrics.total_cold_starts += 1
-            load_time = gpu_config["t_load_pytorch"]
-            metrics.cold_start_energy_wh += gpu_config["P_load"] * load_time / 3600
-            metrics.total_cold_start_latency_s += load_time
-            is_loaded = True
-        else:
-            # Was warm — count idle time since last request
-            idle_duration = t - last_activity
-            metrics.idle_energy_wh += gpu_config["P_idle"] * idle_duration / 3600
+    assert abs(m.bare_s + m.loading_s + m.resident_s - duration_s) < 1e-6
+    m.cold_start_energy_wh = gpu_config["P_load"] * m.loading_s / 3600
+    m.idle_energy_wh = (gpu_config["P_base"] * m.bare_s
+                        + gpu_config["P_idle"] * m.resident_s) / 3600
+    m.total_energy_wh = m.cold_start_energy_wh + m.idle_energy_wh
+    return m
 
-        # Process request
-        last_activity = t + req["duration_s"]
 
-    # After last request until end of simulation
-    if is_loaded:
-        remaining = duration_s - last_activity
-        if remaining > ttl_s:
-            metrics.idle_energy_wh += gpu_config["P_idle"] * ttl_s / 3600
-            metrics.idle_energy_wh += gpu_config["P_base"] * (remaining - ttl_s) / 3600
-        else:
-            metrics.idle_energy_wh += gpu_config["P_idle"] * remaining / 3600
-    else:
-        metrics.idle_energy_wh += gpu_config["P_base"] * (duration_s - last_activity) / 3600
+def simulate_always_on(trace, gpu_config, duration_s):
+    """Always-on policy: the model is never evicted."""
+    return simulate_fixed_ttl(trace, gpu_config, duration_s, float("inf"))
 
-    metrics.total_energy_wh = metrics.idle_energy_wh + metrics.cold_start_energy_wh
-    return metrics
+
+def simulate_flag(trace, gpu_config, duration_s, recovery=1.0):
+    """Model stays loaded; CUDA_DISABLE_PERF_BOOST recovers the idle tax between requests."""
+    busy = end = 0.0
+    for req in trace:
+        start = max(req["timestamp"], end)
+        end = max(end, min(req["timestamp"] + req["duration_s"], duration_s))
+        busy += max(0.0, end - start)
+    idle_w = gpu_config["P_idle"] - recovery * (gpu_config["P_idle"] - gpu_config["P_base"])
+    m = SchedulerMetrics(total_requests=len(trace), resident_s=duration_s)
+    m.idle_energy_wh = (gpu_config["P_idle"] * busy + idle_w * (duration_s - busy)) / 3600
+    m.total_energy_wh = m.idle_energy_wh
+    return m
+
+
+def breakeven_time(gpu_config, t_load):
+    """T* = load energy above bare idle / parking tax."""
+    return (gpu_config["P_load"] - gpu_config["P_base"]) * t_load / gpu_config["P_park"]
 
 
 def simulate_breakeven(trace, gpu_config, duration_s, use_fast_loader=False):
-    """Breakeven policy: evict when expected idle > T*.
+    """Breakeven policy: a fixed TTL whose timeout is T*.
 
-    For memoryless (Poisson) arrivals, the optimal policy is deterministic:
-    evict after T* seconds of idle time, where:
-        T* = (P_load * t_load) / P_park
+    T* needs no arrival model. For Poisson arrivals no finite timeout is
+    energy-optimal: evict at once below 1/T* requests per second, never above it.
     """
     t_load = gpu_config["t_load_fast"] if use_fast_loader else gpu_config["t_load_pytorch"]
-    T_star = (gpu_config["P_load"] * t_load) / gpu_config["P_park"]
+    T_star = breakeven_time(gpu_config, t_load)
+    return simulate_fixed_ttl(trace, gpu_config, duration_s, T_star, t_load), T_star
 
-    # The breakeven policy is actually a fixed-TTL with T* as the TTL!
-    # The insight is that T* is derived from our measurements, not guessed.
-    metrics = simulate_fixed_ttl(trace, gpu_config, duration_s, T_star)
-    return metrics, T_star
+
+def make_traces(duration_hours=24, seed=42):
+    """The three synthetic traffic patterns used in the paper."""
+    return {
+        "low": generate_poisson_trace(5, duration_hours, n_models=1, seed=seed),
+        "bursty": generate_bursty_trace(base_rate=2, burst_rate=60, burst_fraction=0.3,
+                                        duration_hours=duration_hours, n_models=1, seed=seed),
+        "diurnal": generate_diurnal_trace(peak_rate=30, duration_hours=duration_hours,
+                                          n_models=1, seed=seed),
+    }
+
+
+def robustness(gpu_name="H100", duration_hours=24, n_seeds=1000):
+    """Breakeven savings (%) over random traces and over the assumed load power."""
+    gpu, dur = GPU_CONFIGS[gpu_name], duration_hours * 3600
+
+    def saving(trace, cfg):
+        return 100 * (1 - simulate_breakeven(trace, cfg, dur)[0].total_energy_wh
+                      / simulate_always_on(trace, cfg, dur).total_energy_wh)
+
+    runs = {k: [] for k in ("low", "bursty", "diurnal")}
+    for seed in range(n_seeds):
+        for k, trace in make_traces(duration_hours, seed).items():
+            runs[k].append(saving(trace, gpu))
+    base = make_traces(duration_hours)
+    return {
+        "n_seeds": n_seeds,
+        "savings_pct": {k: {"mean": float(np.mean(v)), "p2_5": float(np.percentile(v, 2.5)),
+                            "p97_5": float(np.percentile(v, 97.5))} for k, v in runs.items()},
+        "savings_pct_by_load_power": {
+            str(w): {k: saving(t, {**gpu, "P_load": w}) for k, t in base.items()}
+            for w in (200, 300, 400)},
+        "flag_savings_pct": {
+            str(f): {k: 100 * (1 - simulate_flag(t, gpu, dur, f).total_energy_wh
+                               / simulate_always_on(t, gpu, dur).total_energy_wh)
+                     for k, t in base.items()} for f in (0.95, 1.0)},
+    }
 
 
 # ============================================================================
@@ -469,7 +505,7 @@ def plot_rate_sweep(gpu_name="H100"):
     ax.semilogx(rates, savings_ttl5, "^--", color="#f59e0b", label="Fixed TTL (5 min)", markersize=4, alpha=0.7)
 
     # Mark the critical rate λ*
-    lambda_star = gpu["P_park"] / (gpu["P_load"] * gpu["t_load_pytorch"]) * 3600
+    lambda_star = 3600 / breakeven_time(gpu, gpu["t_load_pytorch"])
     ax.axvline(lambda_star, color="#ef4444", linestyle=":", linewidth=1.5,
                label=f"$\\lambda^*$ = {lambda_star:.1f} req/hr")
 
@@ -507,7 +543,7 @@ def plot_cross_architecture():
             s = (1 - be.total_energy_wh / ao.total_energy_wh) * 100 if ao.total_energy_wh > 0 else 0
             savings.append(s)
 
-        lambda_star = gpu["P_park"] / (gpu["P_load"] * gpu["t_load_pytorch"]) * 3600
+        lambda_star = 3600 / breakeven_time(gpu, gpu["t_load_pytorch"])
         ax.semilogx(rates, savings, "o-", color=color, markersize=4,
                      label=f"{gpu_name} ($\\lambda^*$={lambda_star:.1f}/hr)")
 
@@ -534,6 +570,8 @@ def main():
     parser.add_argument("--gpu", type=str, default="H100", choices=list(GPU_CONFIGS.keys()))
     parser.add_argument("--duration", type=float, default=24, help="Simulation duration in hours")
     parser.add_argument("--output-dir", type=str, default="figures")
+    parser.add_argument("--results-dir", type=str, default="analysis/results")
+    parser.add_argument("--seeds", type=int, default=1000, help="Random traces for the robustness check")
     args = parser.parse_args()
 
     global FIGURES_DIR
@@ -547,26 +585,22 @@ def main():
     all_results = {}
 
     # Scenario 1: Steady low traffic (5 req/hr — below λ* for most GPUs)
-    trace_low = generate_poisson_trace(5, args.duration, n_models=1, seed=42)
+    traces = make_traces(args.duration)
+    trace_low = traces["low"]
     results_low, T_star, T_star_fast = run_simulation(
         "Low Traffic (5 req/hr)", trace_low, args.gpu, args.duration
     )
     all_results["Low Traffic\n(5 req/hr)"] = results_low
 
     # Scenario 2: Bursty traffic
-    trace_bursty = generate_bursty_trace(
-        base_rate=2, burst_rate=60, burst_fraction=0.3,
-        duration_hours=args.duration, n_models=1, seed=42
-    )
+    trace_bursty = traces["bursty"]
     results_bursty, _, _ = run_simulation(
         "Bursty Traffic", trace_bursty, args.gpu, args.duration
     )
     all_results["Bursty Traffic\n(2/60 req/hr)"] = results_bursty
 
     # Scenario 3: Diurnal pattern
-    trace_diurnal = generate_diurnal_trace(
-        peak_rate=30, duration_hours=args.duration, n_models=1, seed=42
-    )
+    trace_diurnal = traces["diurnal"]
     results_diurnal, _, _ = run_simulation(
         "Diurnal Pattern (peak 30 req/hr)", trace_diurnal, args.gpu, args.duration
     )
@@ -590,6 +624,10 @@ def main():
             "cold_start_energy_wh": m.cold_start_energy_wh,
             "idle_energy_wh": m.idle_energy_wh,
             "avg_cold_start_latency_s": m.total_cold_start_latency_s / max(m.total_requests, 1),
+            "delayed_requests": m.delayed_requests,
+            "bare_s": m.bare_s,
+            "loading_s": m.loading_s,
+            "resident_s": m.resident_s,
         }
 
     json_results = {}
@@ -609,7 +647,11 @@ def main():
         "T_star_fast_min": T_star_fast / 60,
     }
 
-    output_file = RESULTS_DIR / "scheduler_results.json"
+    json_results["robustness"] = robustness(args.gpu, args.duration, args.seeds)
+
+    results_dir = Path(args.results_dir)
+    results_dir.mkdir(parents=True, exist_ok=True)
+    output_file = results_dir / "scheduler_results.json"
     with open(output_file, "w") as f:
         json.dump(json_results, f, indent=2, default=str)
     print(f"\nResults saved to {output_file}")

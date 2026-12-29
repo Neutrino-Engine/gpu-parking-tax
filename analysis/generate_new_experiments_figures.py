@@ -101,6 +101,9 @@ ARCHES = [
 ]
 
 
+# Printed at 0.76\textwidth (~5.3 in) from an 11 in figure: fonts need >=14.5 pt
+# to print at >=7 pt.
+@plt.rc_context({"xtick.labelsize": 15, "ytick.labelsize": 15, "legend.fontsize": 15})
 def flag_recovery_across_architectures():
     fig, ax = plt.subplots(figsize=(11, 4.8))
     group_w = 0.72
@@ -124,21 +127,21 @@ def flag_recovery_across_architectures():
                    label={0: "Bare idle", 1: "CUDA ctx (default)",
                           2: "CUDA ctx (flag on)"}[k] if gi == 0 else None)
             ax.text(x0 + k * bw, v + 4, f"{v:.0f}", ha="center", va="bottom",
-                    fontsize=11, fontweight="bold")
+                    fontsize=15, fontweight="bold")
         # recovery annotation
         tax = off - bare
         resid = on - bare
         recovered = 100 * (tax - resid) / tax if tax else 0
         ax.text(gi, off + 26, f"$-${off-on:.0f} W\n{recovered:.0f}% recovered",
-                ha="center", va="bottom", fontsize=11, color="red",
+                ha="center", va="bottom", fontsize=15, color="red",
                 fontweight="bold")
 
     ax.set_xticks(xs)
     ax.set_xticklabels([a[0] for a in ARCHES], fontweight="bold")
     ax.set_ylabel("Idle Power (W)")
     ax.set_ylim(0, 330)
-    ax.set_title("The flag returns context-active idle power toward the bare-idle floor "
-                 "on every architecture", fontweight="bold", fontsize=14)
+    ax.set_title("The flag returns context-active idle power toward the bare-idle floor\n"
+                 "on every architecture", fontweight="bold", fontsize=16)
     ax.legend(loc="upper left", frameon=True, framealpha=0.95)
     plt.tight_layout()
     fig.savefig(FIGURES_DIR / "flag_recovery_across_architectures.png")
@@ -168,17 +171,17 @@ def b200_dose_response():
     ax.annotate("", xy=(-4, np.mean(powers)), xytext=(-4, bare),
                 arrowprops=dict(arrowstyle="<->", color="red", lw=1.8), zorder=7)
     ax.text(-2.5, (np.mean(powers) + bare) / 2, f"$+${tax:.0f} W\ncontext\ntax",
-            ha="left", va="center", color="red", fontsize=11, fontweight="bold")
+            ha="left", va="center", color="red", fontsize=13, fontweight="bold")
     ax.text(np.mean(gbs), np.mean(powers) + 6,
-            f"flat across VRAM ($\\Delta$ {spread:.1f} W over 0–32 GB)",
-            ha="center", fontsize=11)
+            f"VRAM slope significant, <1 W total\n($\\Delta$ {spread:.1f} W over 0–32 GB)",
+            ha="center", fontsize=13)
     ax.set_xlabel("Allocated VRAM (GB)")
     ax.set_ylabel("Idle Power (W)")
     ax.set_ylim(bare - 20, max(powers) + 30)
     ax.set_xlim(-6, 34)
-    ax.set_title("Blackwell B200 (HBM3e): context step, VRAM-independent",
+    ax.set_title("Blackwell B200 (HBM3e): context step, VRAM effect <1 W",
                  fontweight="bold", fontsize=13)
-    ax.legend(loc="lower right", fontsize=11)
+    ax.legend(loc="center right", fontsize=13)
     plt.tight_layout()
     fig.savefig(FIGURES_DIR / "b200_dose_response.png")
     fig.savefig(PAPER_DIR / "b200_dose_response.png")

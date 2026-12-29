@@ -27,9 +27,9 @@ plt.rcParams.update({
     "font.serif": ["Times New Roman", "DejaVu Serif"],
     "font.size": 15,
     "axes.titlesize": 17,
-    "axes.labelsize": 15,
-    "xtick.labelsize": 13,
-    "ytick.labelsize": 13,
+    "axes.labelsize": 16,  # both figures print at ~0.45-0.55x: >=13-16 pt prints >=7 pt
+    "xtick.labelsize": 16,
+    "ytick.labelsize": 16,
     "legend.fontsize": 12,
     "figure.dpi": 300,
     "savefig.dpi": 300,
@@ -59,10 +59,10 @@ DATA_FILES = {
 POWER_CONDITIONS = ["bare", "baseline", "flag_on", "vllm_baseline", "vllm_flag_on"]
 CONDITION_LABELS = {
     "bare": "Bare idle",
-    "baseline": "CUDA ctx\n(default)",
-    "flag_on": "CUDA ctx\n(flag on)",
-    "vllm_baseline": "vLLM idle\n(default)",
-    "vllm_flag_on": "vLLM idle\n(flag on)",
+    "baseline": "CUDA\nctx\n(default)",  # three lines so 16 pt labels do not touch
+    "flag_on": "CUDA\nctx\n(flag on)",
+    "vllm_baseline": "vLLM\nidle\n(default)",
+    "vllm_flag_on": "vLLM\nidle\n(flag on)",
 }
 CONDITION_HATCHES = {
     "bare": "",
@@ -147,7 +147,7 @@ def perf_boost_power_comparison():
         # Annotate power values
         for i, (m, s) in enumerate(zip(means, stds)):
             ax.text(i, m + s + 1.5, f"{m:.1f}W", ha="center", va="bottom",
-                    fontsize=12, fontweight="bold")
+                    fontsize=16, fontweight="bold")
 
         # Savings annotation: a vertical double-headed arrow placed in the
         # empty gap *between* each default/flag pair (bars sit at integer x, so
@@ -166,7 +166,7 @@ def perf_boost_power_comparison():
                         arrowprops=dict(arrowstyle="<->", color="red", lw=1.8),
                         zorder=7)
             ax.text(fi, f * 0.5, f"$-${d - f:.0f}W",
-                    ha="center", va="center", fontsize=12, fontweight="bold",
+                    ha="center", va="center", fontsize=16, fontweight="bold",
                     color="red", zorder=8,
                     bbox=dict(boxstyle="round,pad=0.25", facecolor="white",
                               edgecolor="red", alpha=0.95))
@@ -175,7 +175,7 @@ def perf_boost_power_comparison():
         _savings("vllm_baseline", "vllm_flag_on")
 
         ax.set_xticks(x)
-        ax.set_xticklabels(labels, fontsize=11)
+        ax.set_xticklabels(labels, fontsize=16)
         ax.set_ylabel("Idle Power (W)")
         ax.set_title(gpu_label, fontweight="bold")
 
@@ -254,7 +254,9 @@ def perf_boost_latency():
         b_mean = np.mean(baseline_warm)
         f_mean = np.mean(flag_warm)
         diff_mean = f_mean - b_mean
-        ramp = flag_cold1 - f_mean
+        # Same definition as the paper's first-request table: request 1 minus the
+        # mean of requests 2-5, both rounded to whole ms
+        ramp = round(flag_cold1) - round(np.mean(flag_result["cold"]["all"][1:]) * 1000)
 
         stats_text = (
             f"Warm mean: {f_mean:.1f} vs {b_mean:.1f}ms\n"
@@ -262,19 +264,19 @@ def perf_boost_latency():
             f"Cold ramp: +{ramp:.0f}ms (req 1 only)"
         )
         ax.text(0.02, 0.98, stats_text, transform=ax.transAxes,
-                fontsize=7, va="top", ha="left",
+                fontsize=13, va="top", ha="left",
                 bbox=dict(boxstyle="round,pad=0.4", facecolor="white",
                          edgecolor=color, alpha=0.9))
 
         ax.set_xticks([0, 1])
-        ax.set_xticklabels(["Baseline\n(default)", "Flag on\n(PERF_BOOST=1)"],
-                           fontsize=9)
+        ax.set_xticklabels(["Baseline\n(default)", "Flag on\n(flag = 1)"],
+                           fontsize=14)
         ax.set_ylabel("Request Latency (ms)")
         ax.set_title(gpu_label, fontweight="bold")
-        ax.legend(fontsize=6, loc="center left", bbox_to_anchor=(0.0, 0.55))
+        ax.legend(fontsize=13, loc="center left", bbox_to_anchor=(0.0, 0.55))
 
     fig.suptitle("Inference Latency: Baseline vs CUDA_DISABLE_PERF_BOOST",
-                fontweight="bold", fontsize=12, y=1.03)
+                fontweight="bold", fontsize=15, y=1.03)
     plt.tight_layout()
     fig.savefig(FIGURES_DIR / "perf_boost_latency.png")
     fig.savefig(PAPER_DIR / "perf_boost_latency.png")

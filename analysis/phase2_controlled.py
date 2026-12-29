@@ -65,12 +65,13 @@ C_FIT = "#8b5cf6"
 # DATA LOADING
 # ============================================================================
 def load_experiment(exp_dir: Path) -> tuple[pd.DataFrame, dict]:
-    """Load experiment JSONL and manifest."""
-    experiment_log = exp_dir / "experiment.jsonl"
-    manifest_file = exp_dir / "manifest.json"
-
-    with open(manifest_file) as f:
-        manifest = json.load(f)
+    """Load a run directory (JSONL + manifest) or a flat data/raw/*.jsonl file."""
+    if exp_dir.is_file():
+        experiment_log, manifest = exp_dir, None
+    else:
+        experiment_log = exp_dir / "experiment.jsonl"
+        with open(exp_dir / "manifest.json") as f:
+            manifest = json.load(f)
 
     rows = []
     with open(experiment_log) as f:
@@ -81,6 +82,11 @@ def load_experiment(exp_dir: Path) -> tuple[pd.DataFrame, dict]:
 
     df = pd.DataFrame(rows)
     df["timestamp"] = pd.to_datetime(df["timestamp"])
+    if manifest is None:
+        manifest = {"gpu_id": int(df["gpu_id"].iloc[0]),
+                    "gpu_info": {"gpu_name": df["gpu_name"].iloc[0], "uuid": df["uuid"].iloc[0]},
+                    "phases": list(df["phase"].unique()),
+                    "vram_levels_gb": sorted(df["target_vram_gb"].unique().tolist())}
 
     print(f"Loaded {len(df)} samples from {exp_dir}")
     print(f"  GPU: {manifest.get('gpu_info', {}).get('gpu_name', 'unknown')}")
@@ -199,12 +205,13 @@ def analyze_experiment(df: pd.DataFrame, manifest: dict) -> dict:
         slope, intercept, r_val, p_val, se = stats.linregress(
             cuda_phases["target_vram_gb"], cuda_phases["power_mean"]
         )
+        t_crit = t_dist.ppf(0.975, len(cuda_phases) - 2)  # few phases, so not 1.96
         print(f"\n  Linear regression (CUDA phases):")
         print(f"    Power = {intercept:.2f} + {slope:.4f} × VRAM_GB")
         print(f"    Marginal cost: {slope:.4f} W/GB")
         print(f"    R² = {r_val**2:.4f}, p = {p_val:.4e}")
         print(f"    SE(slope) = {se:.4f}")
-        print(f"    95% CI(slope): [{slope - 1.96*se:.4f}, {slope + 1.96*se:.4f}] W/GB")
+        print(f"    95% CI(slope): [{slope - t_crit*se:.4f}, {slope + t_crit*se:.4f}] W/GB")
 
         results["regression"] = {
             "intercept": intercept,
@@ -212,8 +219,8 @@ def analyze_experiment(df: pd.DataFrame, manifest: dict) -> dict:
             "r_squared": r_val**2,
             "p_value": p_val,
             "slope_se": se,
-            "slope_ci_low": slope - 1.96 * se,
-            "slope_ci_high": slope + 1.96 * se,
+            "slope_ci_low": slope - t_crit * se,
+            "slope_ci_high": slope + t_crit * se,
         }
 
     # ---- TOST Equivalence Test ----
@@ -542,7 +549,7 @@ def print_summary(results: dict, stats_df: pd.DataFrame):
 def main():
     parser = argparse.ArgumentParser(description="Phase 2 Analysis")
     parser.add_argument("--experiment", type=str, default=None,
-                       help="Path to experiment directory")
+                       help="Run directory or data/raw/*.jsonl file")
     parser.add_argument("--all", action="store_true",
                        help="Analyze all experiments")
     parser.add_argument("--with-phase1", action="store_true",

@@ -61,8 +61,8 @@ RANGES = {
     },
     "P_park_w": {
         "label": "Avg parking tax (W)",
-        "low": 26.3, "high": 66.4,     # A100 low to L40S high
-        "low_label": "26.3 (A100)", "high_label": "66.4 (L40S)",
+        "low": 26.3, "high": 67.2,     # A100 low to L40S high
+        "low_label": "26.3 (A100)", "high_label": "67.2 (L40S)",
     },
     "carbon_kg_per_kwh": {
         "label": "Carbon intensity (kg/kWh)",

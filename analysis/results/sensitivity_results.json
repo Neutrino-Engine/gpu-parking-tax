@@ -25,11 +25,11 @@
   },
   "P_park_w": {
     "low_val": 26.3,
-    "high_val": 66.4,
+    "high_val": 67.2,
     "energy_low_gwh": 303.190608,
-    "energy_high_gwh": 765.4698240000001,
+    "energy_high_gwh": 774.692352,
     "carbon_low_kt": 118.24433712000001,
-    "carbon_high_kt": 298.53323136000006
+    "carbon_high_kt": 302.13001728
   },
   "carbon_kg_per_kwh": {
     "low_val": 0.05,
@@ -41,8 +41,8 @@
   },
   "combined": {
     "energy_best_gwh": 92.15519999999998,
-    "energy_worst_gwh": 1744.9920000000002,
+    "energy_worst_gwh": 1766.016,
     "carbon_best_kt": 4.607759999999999,
-    "carbon_worst_kt": 872.4960000000001
+    "carbon_worst_kt": 883.008
   }
 }

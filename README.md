@@ -8,13 +8,13 @@ Companion repository for *"The Model Parking Tax: Configuration-Induced Idle Pow
 
 This paper presents the first cross-architecture measurement of idle GPU power as a function of VRAM allocation. We combine 17 days of production telemetry (599,276 idle samples, 16 H100 GPUs) with controlled dose-response experiments on four GPU architectures: NVIDIA H100 (HBM3), A100 (HBM2e), L40S (GDDR6), and B200 (Blackwell, HBM3e).
 
-**Key finding:** Idle GPU power is *piecewise constant* across all four architectures tested (H100/HBM3, A100/HBM2e, L40S/GDDR6, B200/HBM3e). The CUDA context forces a discrete DVFS transition (+26--67 W), while the marginal VRAM effect is bounded below measurement relevance (|beta| < 0.02 W/GB). NVIDIA's `CUDA_DISABLE_PERF_BOOST` flag recovers ~95--100% of the overhead on all four, with no measured latency or throughput penalty. On a 4xH100 node, the tax multiplies linearly at ~52 W/GPU across TP, DP, and mixed configurations.
+**Key finding:** Idle GPU power is *piecewise constant* across all four architectures tested (H100/HBM3, A100/HBM2e, L40S/GDDR6, B200/HBM3e). The CUDA context forces a discrete DVFS transition (+26--67 W), while the marginal VRAM effect is bounded below measurement relevance (|beta| < 0.02 W/GB). NVIDIA's `CUDA_DISABLE_PERF_BOOST` flag recovers ~95--100% of the overhead on all four, with no measured steady-state latency penalty on H100 and A100 (the first request after idle takes ~150--220 ms longer) and no throughput penalty in an H100 load test. On a 4xH100 node, the tax multiplies linearly at ~52 W/GPU across TP, DP, and mixed configurations.
 
 ## Repository Structure
 
 ```
 paper/
-  parking_tax.tex                       Paper source (arXiv v2)
+  parking_tax.tex                       Paper source (arXiv v3)
   *.png                                 Generated figures
 
 experiments/                            Experiment runner scripts
@@ -23,7 +23,8 @@ experiments/                            Experiment runner scripts
   perf_boost.py                         CUDA_DISABLE_PERF_BOOST evaluation
   multi_gpu.py                          Multi-GPU TP/DP scaling (4xH100)
   latency_retest.py                     Focused latency retest protocol
-  scheduler_simulation.py               Breakeven scheduler simulation
+  scheduler_simulation.py               Breakeven scheduler simulation (assumed load cost)
+  test_scheduler_simulation.py          Accounting checks for the simulation
   throughput_benchmark.py               Sustained-throughput test with/without the flag
   utils.py                              Shared helpers (nvidia-smi, vLLM lifecycle)
 
@@ -90,7 +91,7 @@ uv run python analysis/generate_multi_gpu_figures.py
 uv run python analysis/generate_new_experiments_figures.py
 
 # Phase 2 analysis (controlled experiments)
-uv run python analysis/phase2_controlled.py
+uv run python analysis/phase2_controlled.py --experiment data/raw/h100_dose_response.jsonl
 
 # Sensitivity analysis (industry-scale estimates)
 uv run python analysis/sensitivity_analysis.py
@@ -119,6 +120,7 @@ uv run python experiments/model_validation.py --gpu 0
 
 # Scheduler simulation (no GPU needed)
 uv run python experiments/scheduler_simulation.py
+uv run python experiments/test_scheduler_simulation.py
 ```
 
 ### Collecting Telemetry (requires Prometheus/DCGM infrastructure)
@@ -134,7 +136,7 @@ uv run python scraper/test_preprocess.py
 
 The raw Phase 1 telemetry (17.4 days, 599,276 idle samples from 16 H100 GPUs) totals ~6.8 GB of daily CSV files. The precomputed Phase 1 results in `analysis/results/phase1_results.json` contain all statistics reported in the paper. Contact the authors for raw telemetry access.
 
-**Correction (December 2026):** v1 and v2 of the paper reported 335,267 idle samples from 14 GPUs and a pooled CUDA context effect of +70.9 W. `scraper/preprocess.py` was dropping every sample without a Kubernetes pod label. With all samples, the effect is 56.1 W and 50.7 W within the two nodes (+63.2 W pooled). The controlled experiments do not use this data and are unchanged.
+**Correction (December 2026):** v1 and v2 of the paper reported 335,267 idle samples from 14 GPUs and a pooled CUDA context effect of +70.9 W. `scraper/preprocess.py` was dropping every sample without a Kubernetes pod label. With all samples, the effect is 56.1 W and 50.7 W within the two nodes (+63.2 W pooled). The controlled experiments do not use this data and are unchanged. The scheduler simulation also had accounting errors (serving time was not charged to the evicting policies, and loading time was added on top of the 24 hours); corrected savings are 8.9--20.8%, previously 8.2--23.0%.
 
 ## Citation
 

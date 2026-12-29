@@ -10,6 +10,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 from matplotlib.patches import Patch, FancyArrowPatch
+from matplotlib.lines import Line2D
 import numpy as np
 
 # ---------------------------------------------------------------------------
@@ -42,7 +43,7 @@ plt.rcParams.update({
     "axes.labelsize": 16,
     "xtick.labelsize": 14,
     "ytick.labelsize": 14,
-    "legend.fontsize": 13,
+    "legend.fontsize": 14,
     "figure.dpi": 300,
     "savefig.dpi": 300,
     "savefig.bbox": "tight",
@@ -101,45 +102,46 @@ def plot_decay_curve(records):
 
     # Annotations on clock panel
     ax_clock.annotate(
-        "DVFS governor never downclocks\n— locked at 1980 MHz\nfor 5 full minutes",
-        xy=(200, 1980), xytext=(150, 1250),
-        fontsize=8, color=C_BASELINE, ha="center",
+        "DVFS governor never downclocks —\nlocked at 1980 MHz for 5 full minutes",
+        xy=(200, 1980), xytext=(212, 1400),
+        fontsize=14, color=C_BASELINE, ha="center", va="center",
         arrowprops=dict(arrowstyle="->", color=C_BASELINE, lw=1.0),
         bbox=dict(boxstyle="round,pad=0.3", fc="white", ec=C_BASELINE, alpha=0.85))
 
     ax_clock.annotate(
-        "With flag: clocks settle\nto 345 MHz in ~1s",
-        xy=(4, 400), xytext=(90, 700),
-        fontsize=8, color=C_FLAG_ON, ha="center",
+        "With flag: clocks settle\nto 345 MHz in <4 s",
+        xy=(4, 400), xytext=(70, 740),
+        fontsize=14, color=C_FLAG_ON, ha="center", va="center",
         arrowprops=dict(arrowstyle="->", color=C_FLAG_ON, lw=1.0),
         bbox=dict(boxstyle="round,pad=0.3", fc="white", ec=C_FLAG_ON, alpha=0.85))
 
     # Annotations on power panel
     ax_power.annotate(
-        f"~125W parking tax\n(+53W over bare idle)",
-        xy=(200, 128), xytext=(200, 260),
-        fontsize=8, color=C_BASELINE, ha="center",
+        f"~125W with context\n(+53W parking tax)",
+        xy=(60, 128), xytext=(58, 320),
+        fontsize=14, color=C_BASELINE, ha="center", va="center",
         arrowprops=dict(arrowstyle="->", color=C_BASELINE, lw=1.0),
         bbox=dict(boxstyle="round,pad=0.3", fc="white", ec=C_BASELINE, alpha=0.85))
 
     ax_power.annotate(
         f"~72W (= bare idle)",
-        xy=(100, 72), xytext=(180, 160),
-        fontsize=8, color=C_FLAG_ON, ha="center",
+        xy=(240, 72), xytext=(215, 205),
+        fontsize=14, color=C_FLAG_ON, ha="center", va="center",
         arrowprops=dict(arrowstyle="->", color=C_FLAG_ON, lw=1.0),
         bbox=dict(boxstyle="round,pad=0.3", fc="white", ec=C_FLAG_ON, alpha=0.85))
 
     ax_clock.set_ylabel("SM Clock (MHz)")
     ax_clock.set_ylim(0, 2200)
-    ax_clock.legend(loc="center right", framealpha=0.9, fontsize=8)
+    # legend moved to the free upper-right of the power panel (clock panel is full at 14 pt)
+    ax_power.legend(loc="upper right", framealpha=0.9, fontsize=14, handlelength=1.2)
 
     ax_power.set_ylabel("GPU Power (W)")
     ax_power.set_xlabel("Time after last inference request (s)")
     ax_power.set_ylim(40, 450)
     ax_power.set_xlim(-5, 305)
 
-    fig.suptitle("DVFS Decay After Inference: The Parking Tax in Real Time (TP=2, GPU 0)",
-                 fontsize=11, fontweight="bold", y=1.01)
+    fig.suptitle("DVFS Decay After Inference:\nThe Parking Tax in Real Time (TP=2, GPU 0)",
+                 fontsize=15, fontweight="bold", y=1.03)
 
     out = OUT_DIR / "multi_gpu_decay_curve.png"
     fig.savefig(out)
@@ -177,7 +179,7 @@ def plot_parking_tax_bars(records):
             "n_gpus": len(gpu_ids),
         }
 
-    fig, ax = plt.subplots(figsize=(7, 3.9))
+    fig, ax = plt.subplots(figsize=(7, 2.3))
 
     n_groups = len(pairs)
     bar_width = 0.35
@@ -201,42 +203,43 @@ def plot_parking_tax_bars(records):
 
         # Value labels
         ax.text(x_base, base["mean"] + base["std"] + 1.5, f'{base["mean"]:.1f}W',
-                ha="center", fontsize=11, fontweight="bold")
+                ha="center", va="bottom", fontsize=14, fontweight="bold")
         ax.text(x_flag, flag["mean"] + flag["std"] + 1.5, f'{flag["mean"]:.1f}W',
-                ha="center", fontsize=11, fontweight="bold")
+                ha="center", va="bottom", fontsize=14, fontweight="bold")
 
-        # Tax label placed inside the baseline bar, centered in the region
-        # above the bare-idle line that it represents -- clear of the top
-        # value label and of the neighbouring flag-on bar.
+        # Tax label placed inside the baseline bar, in the region above the
+        # bare-idle line that it represents, high enough to clear the
+        # neighbouring flag-on value label at 14 pt.
         tax = base["mean"] - BARE_IDLE_W
-        ax.text(x_base, (BARE_IDLE_W + base["mean"]) / 2.0, f"$-${tax:.0f}W",
-                ha="center", va="center", fontsize=11, fontweight="bold",
+        ax.text(x_base, BARE_IDLE_W + 0.6 * tax, f"$-${tax:.0f}W",
+                ha="center", va="center", fontsize=14, fontweight="bold",
                 color="red", zorder=8,
-                bbox=dict(boxstyle="round,pad=0.2", fc="white", ec="red",
+                bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="red",
                           alpha=0.9))
 
     # Bare idle reference
+    # Labelled through the legend: a text label outside the axes widened the
+    # PNG and shrank the printed fonts.
     ax.axhline(BARE_IDLE_W, color=C_BARE, ls="--", lw=1.2, alpha=0.6)
-    ax.text(group_centers[-1] + 0.7, BARE_IDLE_W + 1.5,
-            f"Bare idle ({BARE_IDLE_W}W)", fontsize=12, color=C_BARE, va="bottom")
 
     # Group labels
     group_labels = [CONDITION_SHORT[p[0]] for p in pairs]
     ax.set_xticks(group_centers)
-    ax.set_xticklabels(group_labels, fontsize=13, fontweight="bold")
+    ax.set_xticklabels(group_labels, fontsize=14, fontweight="bold")
 
     # Legend
     legend_elements = [
         Patch(facecolor=C_BASELINE, edgecolor="black", label="Baseline (flag off)"),
         Patch(facecolor=C_FLAG_ON, edgecolor="black", hatch="//", label="Flag on (PERF_BOOST disabled)"),
+        Line2D([], [], color=C_BARE, ls="--", lw=1.2, alpha=0.6, label=f"Bare idle ({BARE_IDLE_W}W)"),
     ]
-    ax.legend(handles=legend_elements, loc="upper center", ncol=2,
-              framealpha=0.9, fontsize=11)
+    ax.legend(handles=legend_elements, loc="lower center", bbox_to_anchor=(0.5, 1.0),
+              ncol=2, framealpha=0.9, fontsize=14)
 
     ax.set_ylabel("Per-GPU Idle Power (W)")
     ax.set_ylim(0, 170)
     ax.set_title("Multi-GPU Parking Tax (4×H100 SXM)",
-                 fontsize=16, fontweight="bold", pad=10)
+                 fontsize=16, fontweight="bold", pad=58)
 
     out = OUT_DIR / "multi_gpu_parking_tax.png"
     fig.savefig(out)
@@ -259,9 +262,9 @@ def plot_cold_start_penalty(records):
         if penalty is not None:
             penalties.setdefault(cond, []).append(penalty)
 
-    SINGLE_GPU_PENALTY = 150  # ms
+    SINGLE_GPU_PENALTY = 147  # ms, H100 single-GPU ramp (latency table)
 
-    fig, ax = plt.subplots(figsize=(7, 3.8))
+    fig, ax = plt.subplots(figsize=(7, 3.39))
 
     flag_conds = ["tp2_flag_on", "tp4_flag_on", "dp2_flag_on", "tpdp_flag_on"]
     labels = ["TP=2\n(2 GPUs)", "TP=4\n(4 GPUs)", "DP=2\n(2 GPUs)", "TP2×DP2\n(4 GPUs)"]
@@ -278,22 +281,23 @@ def plot_cold_start_penalty(records):
     # Single-GPU reference
     ax.axhline(SINGLE_GPU_PENALTY, color=C_BARE, ls="--", lw=1.5, alpha=0.6)
     ax.annotate(
-        f"Single-GPU reference\n(+{SINGLE_GPU_PENALTY}ms)",
-        xy=(len(flag_conds) - 0.7, SINGLE_GPU_PENALTY),
-        xytext=(len(flag_conds) - 0.7, 50),
-        fontsize=8, color=C_BARE, ha="center", fontweight="bold",
+        f"Single-GPU reference (+{SINGLE_GPU_PENALTY}ms)",
+        xy=(2.5, SINGLE_GPU_PENALTY),
+        xytext=(2.5, 197),
+        fontsize=14, color=C_BARE, ha="center", va="center", fontweight="bold",
         arrowprops=dict(arrowstyle="->", color=C_BARE, lw=1.2),
         bbox=dict(boxstyle="round,pad=0.3", fc="white", ec=C_BARE, alpha=0.85))
 
     for i, (xp, m) in enumerate(zip(x, penalty_means)):
-        ax.text(xp, m + 3, f"+{m:.0f}ms", ha="center", fontsize=10, fontweight="bold")
+        ax.text(xp, m + 3, f"+{m:.0f}ms", ha="center", va="bottom", fontsize=14, fontweight="bold",
+                bbox=dict(boxstyle="square,pad=0.05", fc="white", ec="none"))
 
     ax.set_xticks(x)
-    ax.set_xticklabels(labels, fontsize=9)
+    ax.set_xticklabels(labels, fontsize=14)
     ax.set_ylabel("First-Request Penalty (ms)")
     ax.set_ylim(0, 220)
     ax.set_title("Cold-Start Penalty Does Not Compound with GPU Count",
-                 fontsize=11, fontweight="bold", pad=10)
+                 fontsize=14, fontweight="bold", pad=10)
 
     out = OUT_DIR / "multi_gpu_cold_start_penalty.png"
     fig.savefig(out)

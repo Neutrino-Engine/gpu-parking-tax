@@ -112,6 +112,12 @@ def load_experiment(filepath):
     }
 
 
+# Printed at 0.76\textwidth (~5.3 in) from an 11 in figure: every font needs
+# >=14.5 pt here to print at >=7 pt.
+LARGE_FONTS = {"axes.labelsize": 16, "xtick.labelsize": 15, "ytick.labelsize": 15}
+
+
+@plt.rc_context(LARGE_FONTS)
 def cross_architecture_dose_response():
     """Four-panel dose-response: one panel per GPU, absolute power scale."""
     fig, axes = plt.subplots(2, 2, figsize=(11, 8))
@@ -152,7 +158,7 @@ def cross_architecture_dose_response():
             overhead = ctx_power - bp_power
             mid_y = (bp_power + ctx_power) / 2
             ax.annotate(f"+{overhead:.1f}W\nDVFS step",
-                       xy=(2, mid_y), fontsize=12, fontweight="bold",
+                       xy=(2, mid_y), fontsize=15, fontweight="bold",
                        ha="left", va="center", color=color,
                        bbox=dict(boxstyle="round,pad=0.3", facecolor="white",
                                 edgecolor=color, alpha=0.9))
@@ -160,7 +166,7 @@ def cross_architecture_dose_response():
         ax.set_xlabel("VRAM Allocation (GB)")
         ax.set_ylabel("Idle Power (W)")
         ax.set_title(gpu_label, fontweight="bold")
-        ax.legend(fontsize=11, loc="center right")
+        ax.legend(fontsize=15, loc="center right")
 
         # Set y-axis to show both bare and CUDA with context
         if len(bare) > 0:
@@ -178,9 +184,11 @@ def cross_architecture_dose_response():
     print("  Saved cross_architecture_dose_response")
 
 
+# Printed at \columnwidth (3.33 in) from a 7 in figure: fonts need >=15 pt.
+@plt.rc_context({"axes.labelsize": 16, "xtick.labelsize": 15, "ytick.labelsize": 15})
 def parking_tax_decomposition():
     """Stacked bar: base idle + CUDA context + VRAM component per GPU."""
-    fig, ax = plt.subplots(figsize=(7, 4.5))
+    fig, ax = plt.subplots(figsize=(7, 3.87))
 
     gpu_labels = []
     base_vals = []
@@ -229,21 +237,21 @@ def parking_tax_decomposition():
     # Annotate totals and context overhead
     for i, (b, c, v, label) in enumerate(zip(base_vals, context_vals, vram_vals, gpu_labels)):
         total = b + c + v
-        ax.text(i, total + 2, f"{total:.0f}W total", ha="center",
-                fontsize=13, fontweight="bold")
+        ax.text(i, total + 4, f"{total:.0f}W total", ha="center",
+                fontsize=15, fontweight="bold")
         ax.text(i, b + c/2, f"+{c:.1f}W",
-                ha="center", va="center", fontsize=12, color="white",
+                ha="center", va="center", fontsize=15, color="white",
                 fontweight="bold")
 
     ax.set_xticks(x)
-    ax.set_xticklabels(gpu_labels, fontsize=13)
+    ax.set_xticklabels(gpu_labels, fontsize=15)
     ax.set_ylabel("Idle Power (W)")
-    ax.set_title("Parking Tax Decomposition: CUDA Context Dominates on All Architectures",
+    ax.set_title("Parking Tax Decomposition:\nCUDA Context Dominates on All Architectures",
                 fontweight="bold")
-    ax.legend(fontsize=12, loc="upper center")
+    ax.legend(fontsize=15, loc="upper left")
 
     # Headroom so the tallest bar (B200, base ~197W -> ~256W total), its total
-    # label, and the upper-center legend all fit without clipping.
+    # label, and the upper-left legend all fit without clipping.
     max_total = max((b + c + v) for b, c, v in zip(base_vals, context_vals, vram_vals))
     ax.set_ylim(0, max_total * 1.18)
 
@@ -255,6 +263,7 @@ def parking_tax_decomposition():
     print("  Saved parking_tax_decomposition")
 
 
+@plt.rc_context(LARGE_FONTS)
 def vram_regression_detail():
     """Zoomed regression: CUDA-active phases only, ±2.5W scale."""
     fig, axes = plt.subplots(2, 2, figsize=(11, 8))
@@ -265,6 +274,8 @@ def vram_regression_detail():
         reg = data["regression"]
         color = GPU_COLORS[gpu_label]
         marker = GPU_MARKERS[gpu_label]
+        # t critical value: only 4-8 phase medians per fit, so 1.96 is too narrow
+        t_crit = stats.t.ppf(0.975, len(cuda) - 2)
 
         # Center around mean power for zoomed view
         mean_power = cuda["power_mean"].mean()
@@ -280,9 +291,12 @@ def vram_regression_detail():
             y_fit = reg["intercept"] + reg["slope"] * x_fit
             ax.plot(x_fit, y_fit, "-", color=color, alpha=0.7, linewidth=2)
 
-            # CI band
-            ci_hi = (reg["intercept"] + 1.96 * reg["se"]) + (reg["slope"] + 1.96 * reg["se"]) * x_fit
-            ci_lo = (reg["intercept"] - 1.96 * reg["se"]) + (reg["slope"] - 1.96 * reg["se"]) * x_fit
+            # 95% confidence band of the fitted line
+            x, y = cuda["target_vram_gb"], cuda["power_mean"]
+            resid = y - (reg["intercept"] + reg["slope"] * x)
+            s_err = np.sqrt((resid**2).sum() / (len(x) - 2))
+            half = t_crit * s_err * np.sqrt(1/len(x) + (x_fit - x.mean())**2 / ((x - x.mean())**2).sum())
+            ci_lo, ci_hi = y_fit - half, y_fit + half
             ax.fill_between(x_fit, ci_lo, ci_hi, alpha=0.1, color=color)
 
         # Zero-slope reference
@@ -290,13 +304,12 @@ def vram_regression_detail():
 
         # Annotation
         p_str = f"p={reg['p_value']:.3f}" if reg['p_value'] > 0.001 else f"p={reg['p_value']:.1e}"
-        ax.text(0.95, 0.95,
-               f"β = {reg['slope']:.4f} W/GB\n"
-               f"95% CI: [{reg['slope']-1.96*reg['se']:.4f}, {reg['slope']+1.96*reg['se']:.4f}]\n"
-               f"R² = {reg['r_squared']:.4f}\n"
-               f"{p_str}",
-               transform=ax.transAxes, fontsize=11, va="top", ha="right",
-               bbox=dict(boxstyle="round,pad=0.4", facecolor="white",
+        # Two lines instead of four so the larger box stays clear of the data.
+        ax.text(0.98, 0.965,
+               f"β = {reg['slope']:.4f} W/GB,  R² = {reg['r_squared']:.4f}\n"
+               f"95% CI: [{reg['slope']-t_crit*reg['se']:.4f}, {reg['slope']+t_crit*reg['se']:.4f}],  {p_str}",
+               transform=ax.transAxes, fontsize=15, va="top", ha="right",
+               bbox=dict(boxstyle="round,pad=0.25", facecolor="white",
                         edgecolor=color, alpha=0.9))
 
         ax.set_xlabel("VRAM Allocation (GB)")
